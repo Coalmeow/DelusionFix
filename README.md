@@ -8,16 +8,16 @@ Community bug-fix patches, 8 GB low-VRAM optimizations, and a standalone GPU lau
 ---
 
 > [!TIP]
-> **Latest Release — [`v1.3.2`](https://github.com/DelusionalWizard/DelusionFix/releases/tag/v1.3.2):** Comprehensive stutter, hitch, and frame-pacing update! Ports upstream `larp` stutter & audio fixes (`PR #497`, `PR #615`, `PR #745`, `PR #763`, `PR #771`, `PR #803`, and `PR #849` OOM warmup recovery) — bounded descriptor spin waits, lock-free GPU fast-paths & `O(N²)` `poolheap` packing, 1-slot DLSS/FSR reset caches, batched sparse tile unmaps, 4×/low-FPS DLSS-FG pacer fixes, zero-alloc HLE Opus/XMA audio + MXCSR FTZ/DAZ denormal flushing (`LARP_DENORMALS`), `LARP_PIPELINE_DROP_GRACE_MS=2500` while driving, non-sticky warmup OOM backoff, and opt-in `LARP_SCOPED_COPY_BARRIER=1`.
+> **Latest Release — [`v1.3.3`](https://github.com/DelusionalWizard/DelusionFix/releases/tag/v1.3.3):** Enables automatic **alias-pool VRAM sharing** (`poolheap`) on **12 GB GPUs** (`~10.7–11.2 GiB` Windows budget) by raising `SHARE_UNDER` to `12 GiB` while keeping aggressive 8 GB `low_vram` caps under `10 GiB`, reclaiming ~`700–1,170 MiB` of VRAM so DLSS + Streamline Frame Generation stay out of the `over_target()` WDDM paging cliff. Includes all `v1.3.2` stutter, audio, and frame-pacing fixes.
 
 ## Which Download Should I Use?
 
-Download prebuilt zips from **[Releases (`v1.3.2`)](https://github.com/DelusionalWizard/DelusionFix/releases/latest)** — **or** clone the repo and run `.\build.cmd` to build straight into `dist\` using [`template/`](template/) without downloading a release zip:
+Download prebuilt zips from **[Releases (`v1.3.3`)](https://github.com/DelusionalWizard/DelusionFix/releases/latest)** — **or** clone the repo and run `.\build.cmd` to build straight into `dist\` using [`template/`](template/) without downloading a release zip:
 
 | File | Best For | What It Includes |
 | :--- | :--- | :--- |
-| **`DelusionFix8GB.zip`** | **8 GB GPUs** (RTX 3060 Ti / 3070 / 4060, RX 6600 / 7600, etc.) | All `v1.3.2` stutter/frame-pacing/bug fixes **plus** tighter low-VRAM budgets and faster memory cleanup (auto-activates under `10 GiB` GPU budget). Bundles `LarpGpuFixer.exe`. |
-| **`DelusionFix.zip`** | **10 GB+ GPUs** | All `v1.3.2` stutter, audio, crash, shader/shadow/descriptor, DLSS-FG/DLSS-RR/CAS/post-FX, pipeline/AMD/driver, custom FPS, DualSense, and controller fixes. Bundles `LarpGpuFixer.exe`. |
+| **`DelusionFix8GB.zip`** | **8 GB GPUs** (RTX 3060 Ti / 3070 / 4060, RX 6600 / 7600, etc.) | All `v1.3.3` stutter/frame-pacing/bug fixes **plus** tighter low-VRAM budgets and faster memory cleanup (auto-activates under `10 GiB` GPU budget). Bundles `LarpGpuFixer.exe`. |
+| **`DelusionFix.zip`** | **10 GB+ GPUs** | All `v1.3.3` 12 GB alias-pool sharing, stutter, audio, crash, shader/shadow/descriptor, DLSS-FG/DLSS-RR/CAS/post-FX, pipeline/AMD/driver, custom FPS, DualSense, and controller fixes. Bundles `LarpGpuFixer.exe`. |
 | **`LarpGpuFixer.exe`** | Quick standalone GPU / launch repair | Same tool bundled inside both zips. Diagnoses `-1073740791` / `0x887A0004`, forces Windows High-Performance GPU (fixes Intel iGPU crashes on laptops), verifies `bin\` files, and applies NVIDIA shader heap settings. |
 
 ---
@@ -141,9 +141,12 @@ The complete Rust source code for both `larp-src/` and `larp-gpu-fixer/` is incl
 
 ---
 
-## Summary of Fixes Included (v1.3.2)
+## Summary of Fixes Included (v1.3.3)
 
-### New in v1.3.2 (Stutter, Micro-Freeze, Frame-Pacing & Audio Latency Fixes)
+### New in v1.3.3 (12 GB GPU Alias-Pool VRAM Sharing)
+- **Raise `SHARE_UNDER` to `12 GiB` while keeping `LOW_VRAM_UNDER` at `10 GiB` ([cardmem.rs](larp-src/crates/larp-gpu/src/cardmem.rs)):** 12 GB cards (~`10.7–11.2 GiB` Windows DXGI budget) previously sat just above the `10 GiB` threshold, leaving alias-pool VRAM sharing off until DLSS + Streamline FG hit the `over_target()` ceiling. Splitting `SHARE_UNDER` (`12 GiB`) from `LOW_VRAM_UNDER` (`10 GiB`) enables `poolheap` VRAM sharing on 12 GB cards automatically (reclaiming ~`700–1,170 MiB` of VRAM) without triggering 8 GB eviction caps.
+
+### Included from v1.3.2 (Stutter, Micro-Freeze, Frame-Pacing & Audio Latency Fixes)
 - **Bounded Descriptor Spin-Waits ([PR #497](https://github.com/gamingwithhomie/larp/pull/497), `descriptor.rs`):** Caps `read_record` at `32` `spin_loop()` retries before yielding (`sleep(1 ms)`) when a stripe writer is preempted on a busy core.
 - **GPU Contention, Sparse Coalescing & Upscaler Reset Caches ([PR #615](https://github.com/gamingwithhomie/larp/pull/615)):** Batches idle sparse tile unmaps (`UNMAP_BATCH_US` / `IDLE_FLUSH_THRESHOLD`) and coalesces contiguous `UpdateTileMappings` runs (`coalesce_runs`, keeping `DelusionFix8GB`'s `250 ms` low-VRAM idle flush), moves heap/buffer allocations outside global locks (`sparse`, `mips`, `pieces`), adds `FreeRuns` size-class indexing + `LIVE_OBJECTS` fast-reject (`pieces.rs`), lock-free `HAS_OPS`/`KEPT_COUNT`/`TRIM_FRAME` mirrors (`mips.rs`), `O(N²)` `pack_members` layout + `gone` fast-reject (`poolheap.rs`), 1-slot reset caches across `ffxDestroyContext`/`ffxCreateContext` (`dlss.rs`, `fsr.rs`), and dynamic-resolution FG reuse + stack-batched pre/post barriers (`dlssfg.rs`).
 - **DLSS-FG Frame Pacing ([PR #745](https://github.com/gamingwithhomie/larp/pull/745), [PR #803](https://github.com/gamingwithhomie/larp/pull/803), `dlssfg.rs`):** Fits 4× generated deadlines within the title's `Kept` deadline (`anchor_deadlines`), raises `clamp_step` ceiling to `160 ms` for low-FPS dips, and caps `pacer()` anchor waits via `anchor_wait_cap`.

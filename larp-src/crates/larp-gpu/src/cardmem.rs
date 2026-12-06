@@ -239,7 +239,7 @@ pub(crate) fn may_grow(bytes: u64) -> bool {
     f.used + grown + bytes <= f.target()
 }
 
-/// Whether the card should use low-VRAM limits (`budget < SHARE_UNDER`, or
+/// Whether the card should use low-VRAM limits (`budget < LOW_VRAM_UNDER`, or
 /// overridden with `LARP_LOW_VRAM=1`/`0`). Latched once budget figures exist.
 pub(crate) fn low_vram() -> bool {
     static ASKED: std::sync::LazyLock<Option<bool>> =
@@ -251,7 +251,7 @@ pub(crate) fn low_vram() -> bool {
     static BY_BUDGET: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     ASKED.unwrap_or_else(|| match BY_BUDGET.get() {
         Some(&low) => low,
-        None => figures().is_some_and(|f| *BY_BUDGET.get_or_init(|| f.budget < SHARE_UNDER)),
+        None => figures().is_some_and(|f| *BY_BUDGET.get_or_init(|| budget_triggers_low_vram(f.budget))),
     })
 }
 
@@ -298,15 +298,27 @@ pub(crate) fn share_pool() -> bool {
     static BY_BUDGET: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     ASKED.unwrap_or_else(|| match BY_BUDGET.get() {
         Some(&share) => share,
-        None => figures().is_some_and(|f| *BY_BUDGET.get_or_init(|| f.budget < SHARE_UNDER)),
+        None => figures().is_some_and(|f| *BY_BUDGET.get_or_init(|| budget_triggers_share(f.budget))),
     })
 }
 
+/// The budget under which low-VRAM caps engage (`low_vram`): keeps 8 GB and
+/// ~10 GB cards (`< 10 GiB` DXGI budget) under tighter pools and eviction limits.
+const LOW_VRAM_UNDER: u64 = 10 << 30;
+
 /// The budget under which the alias pool's host copies share memory
-/// ([`share_pool`]): as a Series S, with a host copy each, the layer held
-/// 9.4 to 9.7 GB on the card. (The system's budget is under the card's
-/// size: a card of 10 GB has about 9.)
-const SHARE_UNDER: u64 = 10 << 30;
+/// (`share_pool`): a 12 GB card's ~10.7–11.2 GiB Windows budget sits above
+/// `10 GiB`, so enabling sharing below `12 GiB` saves ~700–1,170 MiB of
+/// alias-pool VRAM on 12 GB GPUs as well while leaving 16 GB+ cards unshared.
+const SHARE_UNDER: u64 = 12 << 30;
+
+fn budget_triggers_low_vram(budget: u64) -> bool {
+    budget < LOW_VRAM_UNDER
+}
+
+fn budget_triggers_share(budget: u64) -> bool {
+    budget < SHARE_UNDER
+}
 
 /// The bytes [`may_place`] allowed since the last look at the system.
 static PLACED_SINCE: AtomicU64 = AtomicU64::new(0);
@@ -388,12 +400,30 @@ pub(crate) fn line(a: &crate::hostmem::Account, kept: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::placeable_cap;
+    use super::{budget_triggers_low_vram, budget_triggers_share, placeable_cap};
 
     #[test]
     fn low_vram_placeable_cap_reserves_half_budget() {
         let budget = 8u64 << 30;
         assert_eq!(placeable_cap(budget, true), budget / 2);
         assert_eq!(placeable_cap(budget, false), budget / 10 * 8);
+    }
+
+    #[test]
+    fn twelve_gb_shares_alias_pool_without_enabling_8gb_mode() {
+        // 8 GB GPU (~7.2 GiB budget): both low_vram and alias-pool sharing on.
+        let b8 = 7_200u64 << 20;
+        assert!(budget_triggers_low_vram(b8));
+        assert!(budget_triggers_share(b8));
+
+        // 12 GB GPU (~10.7 GiB budget): alias-pool sharing on, aggressive 8 GB mode off.
+        let b12 = (10u64 << 30) + (716u64 << 20);
+        assert!(!budget_triggers_low_vram(b12));
+        assert!(budget_triggers_share(b12));
+
+        // 16 GB+ GPU (~14.8 GiB budget): both off.
+        let b16 = (14u64 << 30) + (800u64 << 20);
+        assert!(!budget_triggers_low_vram(b16));
+        assert!(!budget_triggers_share(b16));
     }
 }
