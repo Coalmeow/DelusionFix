@@ -22,12 +22,15 @@ if (-not $opt['game_dir']) { throw "no game folder in ${ini}: run configure.cmd 
 $title = Join-Path $opt['game_dir'] 'game_scarlett_master.exe'
 if (-not (Test-Path -LiteralPath $title)) { throw "no game at ${title}: run configure.cmd again" }
 
-# Only these switches: none taken over from the shell this is started in.
-Get-ChildItem env:LARP_* | ForEach-Object { Remove-Item "env:$($_.Name)" }
+# Reset launcher-managed switches while preserving user-specified LARP_* overrides (e.g. LARP_PIPELINE_WAIT_MS).
+foreach ($managed in 'LARP_CACHE_DIR', 'LARP_DATA_DIR', 'LARP_FRAME_RATE', 'LARP_RESOLUTION', 'LARP_DLSS_PATH', 'LARP_FSR_PATH', 'LARP_OWNED', 'LARP_MNK_BINDINGS') {
+    Remove-Item "env:$managed" -ErrorAction SilentlyContinue
+}
 $env:LARP_CACHE_DIR = Join-Path $here 'cache'
 $env:LARP_DATA_DIR = Join-Path $here 'data'
 $fpsResolved = Resolve-FrameRate $opt['frame_rate']
 $env:LARP_FRAME_RATE = $fpsResolved
+if ($opt['warm'] -ne 'all') { $env:LARP_WARM = $opt['warm'] }
 # The output size the game renders at; without the variable the game keeps the one its settings hold.
 if ($opt['resolution'] -ne 'default') { $env:LARP_RESOLUTION = $opt['resolution'] }
 # DLSS's and FSR's libraries, where configure.cmd put them. Streamline's folder is bin\streamline,

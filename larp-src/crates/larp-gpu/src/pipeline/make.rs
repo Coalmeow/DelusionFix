@@ -1217,13 +1217,14 @@ fn listed() {
     progress();
 }
 
-/// What the start makes before the title's world (`LARP_WARM`), as DILIH's
-/// `warm --used` did: unset, every compute pipeline and the graphics
-/// pipelines a draw of an earlier run used (`used-pipelines.txt`), the
-/// latter kept rather than released for their blobs, so the world's first
-/// frames load none on the title's threads; the others are made at their
-/// first draw, and listed as used from then on. `all`: every listed one,
-/// released (as before). `0`: none.
+/// What the start makes before the title's world (`LARP_WARM`):
+/// - `all` (default): every listed and created pipeline is compiled at first
+///   launch (released once its blob is on disk), so subsequent runs load fast
+///   and gameplay does not constantly compile graphics shaders live;
+/// - `used`: every compute pipeline and graphics pipelines drawn in earlier
+///   runs (`used-pipelines.txt`), shortening the very first menu wait at the
+///   cost of on-demand compiles for unseen areas/effects;
+/// - `0` / `off`: none at startup.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Warm {
     Used,
@@ -1231,13 +1232,17 @@ enum Warm {
     Off,
 }
 
+fn parse_warm(raw: Option<&str>) -> Warm {
+    match raw.unwrap_or_default().trim().to_ascii_lowercase().as_str() {
+        "0" | "off" => Warm::Off,
+        "used" => Warm::Used,
+        _ => Warm::All,
+    }
+}
+
 fn warm() -> Warm {
     static WARM: OnceLock<Warm> = OnceLock::new();
-    *WARM.get_or_init(|| match std::env::var("LARP_WARM").unwrap_or_default().trim() {
-        "0" | "off" => Warm::Off,
-        "all" => Warm::All,
-        _ => Warm::Used,
-    })
+    *WARM.get_or_init(|| parse_warm(std::env::var("LARP_WARM").ok().as_deref()))
 }
 
 /// The keys of the used list under [`Warm::Used`]; `None` otherwise.
@@ -2188,5 +2193,15 @@ mod tests {
         assert!(!in_drop_grace(1_000, 3_500, 2500));
         assert!(!in_drop_grace(1_000, 1_000, 0), "no grace: the next ask waits");
         assert!(in_drop_grace(u64::MAX, 0, 0), "the first ask is budgeted still");
+    }
+
+    #[test]
+    fn parse_warm_defaults_to_all() {
+        assert_eq!(parse_warm(None), Warm::All);
+        assert_eq!(parse_warm(Some("")), Warm::All);
+        assert_eq!(parse_warm(Some("all")), Warm::All);
+        assert_eq!(parse_warm(Some(" USED ")), Warm::Used);
+        assert_eq!(parse_warm(Some("off")), Warm::Off);
+        assert_eq!(parse_warm(Some("0")), Warm::Off);
     }
 }

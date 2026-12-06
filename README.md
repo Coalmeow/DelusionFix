@@ -8,16 +8,16 @@ Community bug-fix patches, 8 GB low-VRAM optimizations, and a standalone GPU lau
 ---
 
 > [!TIP]
-> **Latest Release — [`v1.3.3`](https://github.com/DelusionalWizard/DelusionFix/releases/tag/v1.3.3):** Enables automatic **alias-pool VRAM sharing** (`poolheap`) on **12 GB GPUs** (`~10.7–11.2 GiB` Windows budget) by raising `SHARE_UNDER` to `12 GiB` while keeping aggressive 8 GB `low_vram` caps under `10 GiB`, reclaiming ~`700–1,170 MiB` of VRAM so DLSS + Streamline Frame Generation stay out of the `over_target()` WDDM paging cliff. Includes all `v1.3.2` stutter, audio, and frame-pacing fixes.
+> **Latest Release — [`v1.3.4`](https://github.com/DelusionalWizard/DelusionFix/releases/tag/v1.3.4):** Restores **`Warm::All` (`warm = all` in `options.ini`)** as the default pipeline pre-warming mode so shaders compile up front on initial launch instead of continuously hitching during gameplay (`"compiling pipelines"`), and preserves user-set `LARP_*` environment overrides in `bin\launch.ps1`. Includes all `v1.3.3` 12 GB alias-pool VRAM sharing and `v1.3.2` stutter/audio/frame-pacing fixes.
 
 ## Which Download Should I Use?
 
-Download prebuilt zips from **[Releases (`v1.3.3`)](https://github.com/DelusionalWizard/DelusionFix/releases/latest)** — **or** clone the repo and run `.\build.cmd` to build straight into `dist\` using [`template/`](template/) without downloading a release zip:
+Download prebuilt zips from **[Releases (`v1.3.4`)](https://github.com/DelusionalWizard/DelusionFix/releases/latest)** — **or** clone the repo and run `.\build.cmd` to build straight into `dist\` using [`template/`](template/) without downloading a release zip:
 
 | File | Best For | What It Includes |
 | :--- | :--- | :--- |
-| **`DelusionFix8GB.zip`** | **8 GB GPUs** (RTX 3060 Ti / 3070 / 4060, RX 6600 / 7600, etc.) | All `v1.3.3` stutter/frame-pacing/bug fixes **plus** tighter low-VRAM budgets and faster memory cleanup (auto-activates under `10 GiB` GPU budget). Bundles `LarpGpuFixer.exe`. |
-| **`DelusionFix.zip`** | **10 GB+ GPUs** | All `v1.3.3` 12 GB alias-pool sharing, stutter, audio, crash, shader/shadow/descriptor, DLSS-FG/DLSS-RR/CAS/post-FX, pipeline/AMD/driver, custom FPS, DualSense, and controller fixes. Bundles `LarpGpuFixer.exe`. |
+| **`DelusionFix8GB.zip`** | **8 GB GPUs** (RTX 3060 Ti / 3070 / 4060, RX 6600 / 7600, etc.) | All `v1.3.4` stutter/warmup/frame-pacing/bug fixes **plus** tighter low-VRAM budgets and faster memory cleanup (auto-activates under `10 GiB` GPU budget). Bundles `LarpGpuFixer.exe`. |
+| **`DelusionFix.zip`** | **10 GB+ GPUs** | All `v1.3.4` up-front shader warmup, 12 GB alias-pool sharing, stutter, audio, crash, shader/shadow/descriptor, DLSS-FG/DLSS-RR/CAS/post-FX, pipeline/AMD/driver, custom FPS, DualSense, and controller fixes. Bundles `LarpGpuFixer.exe`. |
 | **`LarpGpuFixer.exe`** | Quick standalone GPU / launch repair | Same tool bundled inside both zips. Diagnoses `-1073740791` / `0x887A0004`, forces Windows High-Performance GPU (fixes Intel iGPU crashes on laptops), verifies `bin\` files, and applies NVIDIA shader heap settings. |
 
 ---
@@ -93,6 +93,7 @@ frame_rate = 60        ; 30, 40, 60, custom integer (1-1000), or uncapped (overr
 resolution = default   ; default, 3840x2160, 2560x1440, 1920x1080, 1664x936, 1280x720
 stream_budget = default; default, or lower MB (e.g. 2000-3000) to reduce VRAM pressure
 licenses = none        ; none, all, ultimate, vcp
+warm = all             ; all (precompile at menu up front), used (fast first boot), off
 ```
 
 ### Optional Environment Variables (Advanced)
@@ -141,9 +142,13 @@ The complete Rust source code for both `larp-src/` and `larp-gpu-fixer/` is incl
 
 ---
 
-## Summary of Fixes Included (v1.3.3)
+## Summary of Fixes Included (v1.3.4)
 
-### New in v1.3.3 (12 GB GPU Alias-Pool VRAM Sharing)
+### New in v1.3.4 (Precompile Shaders Up Front + Launcher Env Passthrough)
+- **Default to `Warm::All` (`warm = all` in `options.ini`, [make.rs](larp-src/crates/larp-gpu/src/pipeline/make.rs)):** Restores pre-warming all listed pipelines up front during initial menu load so subsequent runs start quickly from cached blobs and gameplay avoids continuous `"compiling pipelines"` popups/stutters (`used` and `off` remain selectable in `options.ini` or via `LARP_WARM`).
+- **Preserve user `LARP_*` overrides in [`launch.ps1`](template/bin/launch.ps1):** Resets only launcher-managed variables instead of wiping all `env:LARP_*` switches before launching `larp.exe`.
+
+### Included from v1.3.3 (12 GB GPU Alias-Pool VRAM Sharing)
 - **Raise `SHARE_UNDER` to `12 GiB` while keeping `LOW_VRAM_UNDER` at `10 GiB` ([cardmem.rs](larp-src/crates/larp-gpu/src/cardmem.rs)):** 12 GB cards (~`10.7–11.2 GiB` Windows DXGI budget) previously sat just above the `10 GiB` threshold, leaving alias-pool VRAM sharing off until DLSS + Streamline FG hit the `over_target()` ceiling. Splitting `SHARE_UNDER` (`12 GiB`) from `LOW_VRAM_UNDER` (`10 GiB`) enables `poolheap` VRAM sharing on 12 GB cards automatically (reclaiming ~`700–1,170 MiB` of VRAM) without triggering 8 GB eviction caps.
 
 ### Included from v1.3.2 (Stutter, Micro-Freeze, Frame-Pacing & Audio Latency Fixes)

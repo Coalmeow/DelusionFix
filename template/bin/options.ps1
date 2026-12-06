@@ -4,7 +4,7 @@
 #
 # The file is `key = value` lines; `;` or `#` starts a comment. A key left out has the value here.
 # It is read and written as UTF-8, so a folder's name keeps its characters.
-$OptionDefaults = [ordered]@{ game_dir = ''; frame_rate = '60'; resolution = 'default'; stream_budget = 'default'; licenses = 'all' }
+$OptionDefaults = [ordered]@{ game_dir = ''; frame_rate = '60'; resolution = 'default'; stream_budget = 'default'; licenses = 'all'; warm = 'all' }
 # The output sizes the game has a display mode for: what the program's LARP_RESOLUTION takes.
 $Resolutions = '3840x2160', '2560x1440', '1920x1080', '1664x936', '1280x720'
 # The add-ons by name: the store id the game asks about, and what it is.
@@ -65,6 +65,9 @@ function Read-Options([string]$Ini) {
     }
     if ($opt['stream_budget'] -notmatch '^(default|[1-9][0-9]{0,6})$') {
         throw "${Ini}: stream_budget is default or a number of MB (as 2000), not $($opt['stream_budget'])"
+    }
+    if ($opt['warm'] -notin 'all', 'used', 'off') {
+        throw "${Ini}: warm must be all, used, or off, not $($opt['warm'])"
     }
     $null = Get-OwnedAddons $opt['licenses'] $Ini
     $opt
