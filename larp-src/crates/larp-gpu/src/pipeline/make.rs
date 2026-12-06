@@ -508,7 +508,11 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
         }
         // (`LARP_CULL_FIRST`) The culling chain waits however long, the title's watchdog fed or not.
         let full = waits_for_all() || cull;
-        if !full
+        if !full && !p.lasting() && p.base.is_some() && pipeline_wait_budget().is_some() {
+            // Quad mask variants fall back cleanly to the already-built base pipeline,
+            // so skip even the short budgeted wait on first encounter.
+            let _ = p.dropped_at.compare_exchange(u64::MAX, since_start_ms(), Ordering::Relaxed, Ordering::Relaxed);
+        } else if !full
             && !p.lasting()
             && in_drop_grace(p.dropped_at.load(Ordering::Relaxed), since_start_ms(), drop_grace())
             && let Some(budget) = pipeline_wait_budget()
@@ -867,6 +871,7 @@ fn feeder() {
                     && (WAITING.load(Ordering::Relaxed) != 0
                         || IN_WAIT.load(Ordering::Relaxed) != 0
                         || AT_PHASES.load(Ordering::Relaxed)
+                        || LOADING_UNTIL.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|t| Instant::now() < t)
                         || feeds_always())
                 {
                     // SAFETY: the heartbeat of this build of the title
@@ -1288,6 +1293,10 @@ const HOLD_EMPTY: Duration = Duration::from_secs(3);
 /// fed meanwhile, [`feeder`]).
 static AT_PHASES: AtomicBool = AtomicBool::new(false);
 
+/// Until when the watchdog is fed after the render phases are built
+/// ([`wait_until_all_made`]): the world's load.
+static LOADING_UNTIL: Mutex<Option<Instant>> = Mutex::new(None);
+
 /// Returns when no pipeline is queued or being made: called on the
 /// title's thread where the title itself waits for all its pipeline jobs,
 /// at the end of the routine that builds its render phases
@@ -1309,6 +1318,7 @@ pub fn wait_until_all_made() {
         std::thread::sleep(Duration::from_millis(50));
     }
     AT_PHASES.store(false, Ordering::Relaxed);
+    *LOADING_UNTIL.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now() + Duration::from_secs(120));
     tracing::info!(
         queued_at_its_start = waiting,
         ms = began.elapsed().as_millis() as u64,

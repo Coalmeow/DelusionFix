@@ -48,6 +48,8 @@ mod shows;
 #[cfg(feature = "diagnostics")]
 pub mod tableslots;
 pub mod bvh;
+mod bufahead;
+mod copyslab;
 pub mod dlss;
 pub mod dlssfg;
 mod drivercache;

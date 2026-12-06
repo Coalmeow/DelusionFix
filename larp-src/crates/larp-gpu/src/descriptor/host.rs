@@ -1743,6 +1743,8 @@ impl HostHeap {
             }
             return None;
         }
+        // `LARP_BUFFER_AHEAD`: a draw's making, for its buffer fetches' account.
+        let _drawing = if by == By::Draw { crate::bufahead::drawing() } else { None };
         let stripe = &self.made_locks[(index as usize) & (MADE_STRIPES - 1)].0;
         #[cfg(not(feature = "diagnostics"))]
         let _made_guard = stripe.lock().unwrap_or_else(|e| e.into_inner());
@@ -1955,6 +1957,15 @@ impl HostHeap {
                 }
             }
             let later = !for_draw && (view.is_buffer() || waiting.is_some());
+            // `LARP_BUFFER_AHEAD`: a buffer view written and left for the
+            // draw: its range noted (`1`: its copy made by the worker).
+            if later
+                && view.is_buffer()
+                && crate::bufahead::on()
+                && let Some((address, len)) = ahead_range(&view)
+            {
+                crate::bufahead::written(address, len);
+            }
             self.made[index as usize].store(if later { 0 } else { key }, std::sync::atomic::Ordering::Relaxed);
             #[cfg(feature = "diagnostics")]
             let _making = for_draw.then(|| {
@@ -2357,11 +2368,20 @@ pub(crate) fn buffer_copy_watched(
         // (The console is lax: a view may begin past its buffer's end.)
         && address >= base
         && address - base < width.max(1)
-        && let Some(shadow) = crate::shadow::found(base, width)
+        && let Some(shadow) = if copy_memo() {
+            find_in_list(base, width).map(crate::shadow::Found::Shared)
+        } else {
+            crate::shadow::found(base, width)
+        }
     {
         return Some((Some(((shadow, address, len), (base, width))), watch));
     }
-    let found = crate::shadow::found(address, len).map(|shadow| ((shadow, address, len), (address, len)));
+    let found = if copy_memo() {
+        find_in_list(address, len).map(crate::shadow::Found::Shared)
+    } else {
+        crate::shadow::found(address, len)
+    }
+    .map(|shadow| ((shadow, address, len), (address, len)));
     Some((found, watch))
 }
 
@@ -2677,13 +2697,230 @@ fn typeless_as_float(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
     })
 }
 
+fn parse_copy_memo(raw: Option<&str>) -> bool {
+    raw.map(str::trim).is_some_and(|v| {
+        v.eq_ignore_ascii_case("1")
+            || v.eq_ignore_ascii_case("on")
+            || v.eq_ignore_ascii_case("true")
+            || v.eq_ignore_ascii_case("yes")
+    })
+}
+
+/// Whether opt-in per-list thread-local buffer copy memoization (`find_in_list`)
+/// is enabled (`LARP_COPY_MEMO`, default off / `0`; `1`/`on`/`true`/`yes` enables).
+pub(crate) fn copy_memo() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = parse_copy_memo(std::env::var("LARP_COPY_MEMO").ok().as_deref());
+        if on {
+            tracing::info!("descriptor: LARP_COPY_MEMO=1, per-list weak shadow copy memo enabled");
+        }
+        on
+    })
+}
+
+/// Slots in a thread's per-list shadow lookup memo ([`CopyMemo`]).
+const LIST_MEMO_SLOTS: usize = 64;
+
+/// Direct-mapped per-list shadow lookup cache invalidated whenever the active
+/// list, shadow stage sequence (`crate::descriptor::stage::seq`), or frame
+/// counter (`crate::frame::current`) advances.
+///
+/// Stores `Weak<T>` rather than `Arc<T>` so thread-local slots never elevate
+/// `Arc::strong_count` above 1 or pin idle streaming windows across threads
+/// when a command list is closed or reset on another thread.
+struct CopyMemo<T> {
+    list: usize,
+    seq: u64,
+    frame: u64,
+    slots: Vec<Option<(u64, u64, std::sync::Weak<T>)>>,
+    filled: usize,
+}
+
+impl<T> Default for CopyMemo<T> {
+    fn default() -> Self {
+        Self { list: 0, seq: 0, frame: 0, slots: Vec::new(), filled: 0 }
+    }
+}
+
+impl<T> CopyMemo<T> {
+    fn clear(&mut self) {
+        if self.filled > 0 {
+            self.slots.iter_mut().for_each(|s| *s = None);
+            self.filled = 0;
+        }
+        self.list = 0;
+    }
+
+    fn clear_for(&mut self, list: usize) {
+        if list == 0 || self.list == list {
+            self.clear();
+        }
+    }
+
+    fn slot_index(address: u64, len: u64) -> usize {
+        let h = (address ^ (address >> 17) ^ len.rotate_left(29)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        ((h >> 58) as usize) % LIST_MEMO_SLOTS
+    }
+
+    fn get_or_insert_with(
+        &mut self,
+        list: usize,
+        seq_before: u64,
+        frame_before: u64,
+        address: u64,
+        len: u64,
+        mut read_seq: impl FnMut() -> u64,
+        mut read_frame: impl FnMut() -> u64,
+        on_hit: impl FnOnce(&T),
+        lookup: impl FnOnce(u64, u64) -> Option<std::sync::Arc<T>>,
+    ) -> Option<std::sync::Arc<T>> {
+        if self.list != list || self.seq != seq_before || self.frame != frame_before {
+            self.clear();
+            self.list = list;
+            self.seq = seq_before;
+            self.frame = frame_before;
+        }
+        if self.slots.is_empty() {
+            self.slots.resize_with(LIST_MEMO_SLOTS, || None);
+        }
+        let i = Self::slot_index(address, len);
+        if let Some((a, l, weak)) = &self.slots[i]
+            && *a == address
+            && *l == len
+        {
+            if let Some(arc) = weak.upgrade() {
+                // Re-validate stage sequence and frame after upgrading the weak
+                // handle: a concurrent stage::changed() between the initial
+                // sequence read and the hit can leave the old Arc alive via
+                // another list, so Weak::upgrade() alone cannot prove freshness.
+                if read_seq() == seq_before && read_frame() == frame_before {
+                    on_hit(&arc);
+                    return Some(arc);
+                }
+                self.clear_for(list);
+                drop(arc);
+                return lookup(address, len);
+            }
+            // The cached target was evicted: clear the dead weak entry and fall
+            // through to a fresh lookup.
+            self.slots[i] = None;
+            self.filled -= 1;
+        }
+        let found = lookup(address, len)?;
+        // Only populate the cache if neither the stage sequence nor the frame
+        // advanced while `lookup` ran; otherwise discard stale entries for this
+        // list without caching a potentially superseded mapping.
+        if read_seq() == seq_before && read_frame() == frame_before {
+            if self.slots[i].is_none() {
+                self.filled += 1;
+            }
+            self.slots[i] = Some((address, len, std::sync::Arc::downgrade(&found)));
+        } else {
+            self.clear_for(list);
+        }
+        Some(found)
+    }
+}
+
+thread_local! {
+    /// Address of the `HostList` whose draw/dispatch this thread is binding
+    /// (`draw::State::bind`), or 0 outside a bind scope.
+    static MEMO_LIST: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Per-thread weak memo of `crate::shadow::find` lookups scoped to a single
+    /// list, stage sequence, and frame.
+    static COPY_MEMO: std::cell::RefCell<CopyMemo<crate::shadow::Shadow>> =
+        std::cell::RefCell::new(CopyMemo::default());
+}
+
+/// RAII guard restoring [`MEMO_LIST`] when a bind scope exits.
+/// Holds `None` when `LARP_COPY_MEMO` is disabled so neither entry nor drop
+/// touches `MEMO_LIST` TLS.
+pub(crate) struct MemoScope(Option<usize>);
+
+impl Drop for MemoScope {
+    fn drop(&mut self) {
+        if let Some(prev) = self.0 {
+            MEMO_LIST.set(prev);
+        }
+    }
+}
+
+#[inline]
+fn memo_scope_with(list: usize, enabled: bool) -> MemoScope {
+    if !enabled {
+        return MemoScope(None);
+    }
+    let prev = MEMO_LIST.get();
+    MEMO_LIST.set(list);
+    MemoScope(Some(prev))
+}
+
+/// Scopes [`find_in_list`] lookups on this thread to `list` until dropped.
+/// Returns a no-op guard without touching TLS when `LARP_COPY_MEMO` is off.
+#[inline]
+pub(crate) fn memo_scope(list: usize) -> MemoScope {
+    memo_scope_with(list, copy_memo())
+}
+
+/// Clears this thread's [`CopyMemo`] if it currently holds entries for `list`
+/// (or unconditionally when `list == 0`).
+#[inline]
+#[allow(dead_code)]
+pub(crate) fn clear_list_memo(list: usize) {
+    if !copy_memo() {
+        return;
+    }
+    COPY_MEMO.with(|m| m.borrow_mut().clear_for(list));
+}
+
+/// Looks up a title-memory shadow copy via the fed-heap fast path and this
+/// thread's per-list weak [`CopyMemo`] while inside [`memo_scope`] and
+/// `LARP_COPY_MEMO=1`; falls back directly to [`crate::shadow::find`] without
+/// touching TLS when `LARP_COPY_MEMO` is off (default) or outside a bind scope.
+#[track_caller]
+pub(crate) fn find_in_list(address: u64, len: u64) -> Option<std::sync::Arc<crate::shadow::Shadow>> {
+    if !copy_memo() {
+        return crate::shadow::find(address, len);
+    }
+    let list = MEMO_LIST.get();
+    if list == 0 {
+        return crate::shadow::find(address, len);
+    }
+    if let Some(fed) = crate::heapfeed::copy_holding(address, len) {
+        return Some(fed.clone());
+    }
+    let seq_before = crate::descriptor::stage::seq();
+    let frame_before = crate::frame::current();
+    COPY_MEMO.with(|m| {
+        m.borrow_mut().get_or_insert_with(
+            list,
+            seq_before,
+            frame_before,
+            address,
+            len,
+            crate::descriptor::stage::seq,
+            crate::frame::current,
+            |shadow| shadow.used_again(),
+            crate::shadow::find,
+        )
+    })
+}
+
 fn buffer_srv(
     address: u64,
     len: u64,
     desc: D3D12_SHADER_RESOURCE_VIEW_DESC,
     at: D3D12_CPU_DESCRIPTOR_HANDLE,
 ) -> Option<(Kept, u32)> {
-    let Some(shadow) = crate::shadow::found(address, len) else {
+    let ahead = crate::bufahead::fetch_begin();
+    let shadow = if copy_memo() {
+        find_in_list(address, len).map(crate::shadow::Found::Shared)
+    } else {
+        crate::shadow::found(address, len)
+    };
+    crate::bufahead::fetch_end(ahead, address, len, shadow.as_ref().map_or(0, |s| std::sync::Arc::as_ptr(&**s) as usize));
+    let Some(shadow) = shadow else {
         null_buffer(buffer_null::NO_COPY);
         return None;
     };
@@ -2894,7 +3131,14 @@ fn buffer_uav(
     at: D3D12_CPU_DESCRIPTOR_HANDLE,
 ) -> Option<(Kept, u32)> {
     use buffer_null as w;
-    let Some(shadow) = crate::shadow::found(address, len) else {
+    let ahead = crate::bufahead::fetch_begin();
+    let shadow = if copy_memo() {
+        find_in_list(address, len).map(crate::shadow::Found::Shared)
+    } else {
+        crate::shadow::found(address, len)
+    };
+    crate::bufahead::fetch_end(ahead, address, len, shadow.as_ref().map_or(0, |s| std::sync::Arc::as_ptr(&**s) as usize));
+    let Some(shadow) = shadow else {
         null_buffer(w::NO_COPY);
         return None;
     };
@@ -3242,6 +3486,22 @@ fn constant_bytes(size: u32) -> u32 {
     size.min(LARGEST).next_multiple_of(256)
 }
 
+/// The title buffer range a view record reads, for `LARP_BUFFER_AHEAD`.
+fn ahead_range(view: &View) -> Option<(u64, u64)> {
+    match view {
+        &View::Constant(address, size) => Some((address, u64::from(size))),
+        View::Shader(r, Some(_)) | View::Unordered(r, _, Some(_)) => {
+            let r = *r as crate::object::This;
+            if crate::resource::host_resource(r).is_some() {
+                return None;
+            }
+            crate::resource::buffer_bytes(r).map(|(data, len)| (data as u64, len))
+        }
+        View::Placed(_, resource, _) if resource[0] == 1 => buffer_extent(view),
+        _ => None,
+    }
+}
+
 /// Makes the host descriptor for `view` at `at`: the host resource it
 /// views, and for a raw buffer view the bytes by which it begins before
 /// the title's view (`raw_window`; 0 for any other view), which the slot's
@@ -3252,7 +3512,15 @@ pub(super) fn make(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<(Kept
     let device = &host.device;
     match view {
         &View::Constant(address, size) => {
-            let shadow = crate::shadow::find(address, u64::from(size))?;
+            let ahead = crate::bufahead::fetch_begin();
+            let shadow = find_in_list(address, u64::from(size));
+            crate::bufahead::fetch_end(
+                ahead,
+                address,
+                u64::from(size),
+                shadow.as_ref().map_or(0, |s| std::sync::Arc::as_ptr(s) as usize),
+            );
+            let shadow = shadow?;
             let gpu = shadow.gpu(address);
             if gpu % 256 != 0 {
                 once!(
@@ -3959,5 +4227,152 @@ mod tests {
         assert_eq!(unsafe { srv.Anonymous.Buffer.Flags.0 }, 0);
         assert_ne!(null_kind_for(&raw_uav), null_kind_for(&float_uav));
         assert_ne!(null_kind_for(&typed_float_srv), null_kind_for(&View::Shader(0, Some([39, 1, 0, 0, 0, 0, 64, 0, 1, 0]))));
+    }
+
+    #[test]
+    fn copy_memo_defaults_off_and_honors_enable_values() {
+        assert!(!parse_copy_memo(None));
+        assert!(!parse_copy_memo(Some("")));
+        assert!(!parse_copy_memo(Some("0")));
+        assert!(!parse_copy_memo(Some("off")));
+        assert!(!parse_copy_memo(Some("FALSE")));
+        assert!(!parse_copy_memo(Some(" no ")));
+        assert!(!parse_copy_memo(Some("invalid")));
+
+        assert!(parse_copy_memo(Some("1")));
+        assert!(parse_copy_memo(Some("on")));
+        assert!(parse_copy_memo(Some("TRUE")));
+        assert!(parse_copy_memo(Some(" yes ")));
+    }
+
+    #[test]
+    fn copy_memo_weak_does_not_pin_strong_count_and_falls_back_after_eviction() {
+        use std::sync::Arc;
+
+        let mut memo: CopyMemo<u64> = CopyMemo::default();
+        let owner = Arc::new(42u64);
+        assert_eq!(Arc::strong_count(&owner), 1);
+
+        let mut misses = 0u32;
+        let mut hits = 0u32;
+
+        {
+            let v1 = memo
+                .get_or_insert_with(0x1000, 1, 10, 0xA000, 64, || 1, || 10, |_| hits += 1, |_, _| {
+                    misses += 1;
+                    Some(owner.clone())
+                })
+                .expect("cached entry");
+            assert_eq!(*v1, 42);
+            assert_eq!(Arc::strong_count(&owner), 2);
+        }
+        assert_eq!(Arc::strong_count(&owner), 1, "CopyMemo must not pin Arc strong_count above 1");
+        assert_eq!((misses, hits), (1, 0));
+
+        {
+            let v2 = memo
+                .get_or_insert_with(0x1000, 1, 10, 0xA000, 64, || 1, || 10, |_| hits += 1, |_, _| {
+                    misses += 1;
+                    Some(Arc::new(999))
+                })
+                .expect("cache hit");
+            assert_eq!(*v2, 42);
+            assert!(Arc::ptr_eq(&v2, &owner));
+        }
+        assert_eq!(Arc::strong_count(&owner), 1, "CopyMemo hit must leave Arc strong_count at 1");
+        assert_eq!((misses, hits), (1, 1));
+
+        drop(owner);
+
+        let replacement = Arc::new(99u64);
+        {
+            let v3 = memo
+                .get_or_insert_with(0x1000, 1, 10, 0xA000, 64, || 1, || 10, |_| hits += 1, |_, _| {
+                    misses += 1;
+                    Some(replacement.clone())
+                })
+                .expect("fallback after eviction");
+            assert_eq!(*v3, 99);
+            assert!(Arc::ptr_eq(&v3, &replacement));
+        }
+        assert_eq!(Arc::strong_count(&replacement), 1);
+        assert_eq!((misses, hits), (2, 1));
+        assert_eq!(memo.filled, 1);
+
+        drop(replacement);
+        let gone = memo.get_or_insert_with(0x1000, 1, 10, 0xA000, 64, || 1, || 10, |_| hits += 1, |_, _| {
+            misses += 1;
+            None
+        });
+        assert!(gone.is_none());
+        assert_eq!(memo.filled, 0);
+        assert_eq!((misses, hits), (3, 1));
+    }
+
+    #[test]
+    fn copy_memo_invalidates_on_list_seq_frame_clear_and_nested_scope() {
+        use std::sync::Arc;
+
+        let mut memo: CopyMemo<u64> = CopyMemo::default();
+        let a = Arc::new(10u64);
+        let b = Arc::new(20u64);
+        let c = Arc::new(30u64);
+        let d = Arc::new(40u64);
+        let mut misses = 0u32;
+        let mut hits = 0u32;
+
+        let v1 = memo.get_or_insert_with(0x1000, 1, 10, 0xA000, 64, || 1, || 10, |_| hits += 1, |_, _| {
+            misses += 1;
+            Some(a.clone())
+        });
+        assert_eq!(v1.as_deref(), Some(&10));
+
+        let none = memo.get_or_insert_with(0x1000, 1, 10, 0xB000, 64, || 1, || 10, |_| hits += 1, |_, _| {
+            misses += 1;
+            None
+        });
+        assert!(none.is_none());
+
+        let v2 = memo.get_or_insert_with(0x1000, 2, 10, 0xA000, 64, || 2, || 10, |_| hits += 1, |_, _| {
+            misses += 1;
+            Some(b.clone())
+        });
+        assert_eq!(v2.as_deref(), Some(&20));
+
+        let v3 = memo.get_or_insert_with(0x1000, 2, 11, 0xA000, 64, || 2, || 11, |_| hits += 1, |_, _| {
+            misses += 1;
+            Some(c.clone())
+        });
+        assert_eq!(v3.as_deref(), Some(&30));
+
+        let v4 = memo.get_or_insert_with(0x2000, 2, 11, 0xA000, 64, || 2, || 11, |_| hits += 1, |_, _| {
+            misses += 1;
+            Some(d.clone())
+        });
+        assert_eq!(v4.as_deref(), Some(&40));
+        assert_eq!((misses, hits), (5, 0));
+
+        memo.clear_for(0x1000);
+        assert_eq!(memo.filled, 1);
+        memo.clear_for(0x2000);
+        assert_eq!(memo.filled, 0);
+
+        assert_eq!(MEMO_LIST.get(), 0);
+        {
+            let _off = memo_scope_with(0x9999, false);
+            assert_eq!(MEMO_LIST.get(), 0);
+        }
+        assert_eq!(MEMO_LIST.get(), 0);
+
+        {
+            let _outer = memo_scope_with(0x1111, true);
+            assert_eq!(MEMO_LIST.get(), 0x1111);
+            {
+                let _inner = memo_scope_with(0x2222, true);
+                assert_eq!(MEMO_LIST.get(), 0x2222);
+            }
+            assert_eq!(MEMO_LIST.get(), 0x1111);
+        }
+        assert_eq!(MEMO_LIST.get(), 0);
     }
 }

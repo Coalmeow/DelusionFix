@@ -118,3 +118,13 @@ Set these in `Larp\bin\launch.ps1` (or in your shell before running `larp.exe ru
 | `LARP_AUDIO_PRIORITY` | `0`, `1` | `1` | Elevates audio worker thread to MMCSS `"Pro Audio"` + `THREAD_PRIORITY_TIME_CRITICAL`. |
 | `LARP_AUDIO_BUFFER_MS` | `<ms>` (`<= 500`) | `60` | PCM buffer decoded ahead per XMA ring; `LARP_XMA_HOLD_MS` (default `50`) holds starvation recovery briefly before cold reset; `LARP_XMA_REFILL=0|1` refills XMA buffers on read. |
 | `LARP_PRETEND_GPU` | `pascal` | unset | Diagnostic mode simulating a pre-Turing GTX GPU (disables DLSS/mesh shaders/expanded feature tiers, uses Pascal VRAM budget). |
+| `LARP_COPY_SLABS` | `0`/`off`, `report`, `verify`, `1` | `1` (on) | Pools `< 1 MiB` placed shadow/card copy buffers (`LARP_COPY_SLABS_MEM=pc|card`, `LARP_COPY_SLABS_MB=256`, `LARP_COPY_SLABS_CARD_MB=1024` or `256` on 8–12 GB GPUs) to avoid kernel resource creation stalls on recording threads. |
+| `LARP_ONE_MAKER` | `0`/`off`, `report`, `1` | `1` (on) | Deduplicates concurrent creation of the same shadow copy across recording threads. |
+| `LARP_HEAP_AHEAD` | `0`/`off`, `report`, `1` | `1` (on) | Pre-allocates 128 MiB `heaps.rs` placed-buffer heaps on a background worker (`LARP_HEAP_AHEAD_UPLOAD_MB=1024`, `LARP_HEAP_AHEAD_UPLOAD_HEAPS=4`), capped at 0 spare VRAM heaps when over target (1 max on 8–12 GB GPUs). |
+| `LARP_BUFFER_AHEAD` | `0`/`off`, `report`, `1` | `1` (on) | Pre-warms newly written heap buffer copies on a background worker ahead of draws (`LARP_BUFFER_AHEAD_FRAME_MB=32`, `LARP_BUFFER_AHEAD_FRAME_N=32`, `LARP_BUFFER_AHEAD_IDLE_MB=128`, `LARP_BUFFER_AHEAD_LEAD_MS=5`). |
+| `LARP_VIEW_FINISH_GUARD` | `0`/`off`, `report`, `1` | `1` (on) | Guards the title's view-finish instance-map probe against infinite loops when a key is absent from the frame's instance map. |
+| `LARP_KEEP_GAME_TAA` | `1`/`on`/`true`/`yes` | `0` (off) | Opt-in to keep the title's own TAA pass enabled when DLSS or FSR is active instead of bypassing it automatically. |
+| `LARP_COPY_MEMO` | `1`/`on`/`true`/`yes` | `0` (off) | Opt-in 64-slot thread-local weak memo (`Weak<Shadow>`) per draw/dispatch bind scope to reduce repeated `shadow::find` lock lookups without pinning idle windows. |
+| `LARP_AUDIO_LOCK` | `1`/`on`/`true`/`yes` | `0` (off) | Opt-in `VirtualLock` on APU heap blocks (up to 1 GiB) to prevent audio crackling caused by working-set paging in long sessions. |
+| `LARP_REFLEX_SLEEP` | `0`/`off`/`false`/`no` | `1` (on) | Set `0` to skip Reflex pre-tick CPU sleep while keeping Streamline PCL frame markers active for DLSS Frame Generation. |
+| `LARP_HOST_RAM_FLOOR_MB` | `<MB>` | `2048` | System RAM floor (MiB) below which the host background sweep trims idle shadows, staging uploads, and descriptor pools aggressively. |

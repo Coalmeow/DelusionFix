@@ -153,11 +153,29 @@ pub(crate) extern "system" fn wait(
         wait = Duration::ZERO;
     }
     crate::framewaits::slept(wait.min(limit).as_micros() as u64);
+    let precise_sleep = |dur: Duration| {
+        if dur.is_zero() {
+            return;
+        }
+        const SPIN_LEAD: Duration = Duration::from_micros(1500);
+        const YIELD_LEAD: Duration = Duration::from_micros(250);
+        let target = Instant::now() + dur;
+        if dur > SPIN_LEAD {
+            std::thread::sleep(dur - SPIN_LEAD);
+        }
+        while let Some(left) = target.checked_duration_since(Instant::now()) {
+            if left > YIELD_LEAD {
+                std::thread::yield_now();
+            } else {
+                std::hint::spin_loop();
+            }
+        }
+    };
     let hr = if wait > limit {
-        std::thread::sleep(limit);
+        precise_sleep(limit);
         TIMEOUT
     } else {
-        std::thread::sleep(wait);
+        precise_sleep(wait);
         last(kind).fetch_max(tick, Ordering::Relaxed);
         S_OK
     };
