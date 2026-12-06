@@ -64,6 +64,10 @@ pub(crate) struct Shader {
     translated: OnceLock<Option<Translated>>,
     /// A pixel program's quad mask variant ([`Shader::quad_translated`]).
     quad: OnceLock<Option<Translated>>,
+    /// Part of the title's culling chain, by its program's name (`crate::cullfirst`).
+    pub(crate) cull: bool,
+    /// One of the title's final composite programs (`crate::postfx`).
+    pub(crate) composite: bool,
 }
 
 impl std::fmt::Debug for Shader {
@@ -106,12 +110,15 @@ fn shader_hashed(stage: &'static str, bytes: &[u8], full: blake3::Hash) -> Arc<S
         .or_insert_with(|| {
             KEPT[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             KEPT[1].fetch_add(bytes.len() as u64, std::sync::atomic::Ordering::Relaxed);
+            let hash = full.to_hex()[..16].to_owned();
             Arc::new(Shader {
                 stage,
-                hash: full.to_hex()[..16].to_owned(),
+                composite: crate::postfx::is_composite(stage, &hash),
+                hash,
                 container: bytes.to_vec(),
                 translated: OnceLock::new(),
                 quad: OnceLock::new(),
+                cull: crate::cullfirst::of_container(stage, bytes),
             })
         })
         .clone()
@@ -380,6 +387,8 @@ pub(crate) fn quad_mask_stage(first: &Shader) -> Option<Arc<Shader>> {
         container: Vec::new(),
         translated,
         quad: OnceLock::new(),
+        cull: first.cull,
+        composite: first.composite,
     }))
 }
 
@@ -640,6 +649,10 @@ fn skipped_shader(shaders: &[Arc<Shader>]) -> Option<&str> {
     if hashes.is_empty() {
         return None;
     }
+    // (`LARP_CULL_FIRST`) The culling chain is never skipped: draws would read another frame's counts.
+    if crate::cullfirst::on() && shaders.iter().any(|shader| shader.cull) {
+        return None;
+    }
     shaders
         .iter()
         .find(|shader| hashes.contains(&shader.hash))
@@ -648,6 +661,20 @@ fn skipped_shader(shaders: &[Arc<Shader>]) -> Option<&str> {
 
 pub(crate) fn is_skipped(this: This) -> bool {
     !this.is_null() && skipped_shader(&pipeline(this).shaders).is_some()
+}
+
+/// When the host refused the title's pipeline `this` for good (no host pipeline will be made):
+/// its shaders, by stage, hash and the title's name.
+pub(crate) fn refused(this: This) -> Option<String> {
+    if this.is_null() || !make::refused(&pipeline(this).host) {
+        return None;
+    }
+    let shaders = &pipeline(this).shaders;
+    let named: Vec<String> = shaders
+        .iter()
+        .map(|s| format!("{} {} {}", s.stage, s.hash, make::entry_name(&s.container).unwrap_or("?")))
+        .collect();
+    Some(named.join(", "))
 }
 
 /// Counts a draw or dispatch of `this` intentionally skipped or dropped
@@ -936,6 +963,11 @@ pub fn stacks_at_stall(dump: fn()) {
 /// creates, in `dir` (a folder of the cache) across runs.
 pub fn use_pipeline_cache(dir: std::path::PathBuf) {
     blobs::use_pipeline_cache(dir);
+}
+
+/// The pipeline cache folder, if there is one.
+pub(crate) fn cache_dir() -> Option<&'static std::path::PathBuf> {
+    blobs::dir()
 }
 
 /// The title's watchdog heartbeat is at `at` (`larp_loader::watchdog_heartbeat`):

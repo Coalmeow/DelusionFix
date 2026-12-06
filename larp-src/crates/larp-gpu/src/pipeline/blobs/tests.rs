@@ -10,6 +10,7 @@ const A: WindowsIdentity = WindowsIdentity {
     adapter: [0xA1; 32],
     driver: 10,
     pix: false,
+    sdk: 0,
 };
 const BLOB_A: &[u8] = b"driver blob made by A";
 const BLOB_B: &[u8] = b"driver blob made by B";

@@ -50,6 +50,9 @@ pub mod tableslots;
 pub mod bvh;
 pub mod dlss;
 pub mod dlssfg;
+mod drivercache;
+mod gbuffer;
+mod rrdecode;
 pub mod slfg;
 pub mod ffx;
 pub mod fsr;
@@ -58,6 +61,7 @@ mod mvfg;
 pub mod capture;
 pub mod console;
 pub mod copyback;
+pub mod cpus;
 #[cfg(feature = "diagnostics")]
 mod constcheck;
 #[cfg(feature = "diagnostics")]
@@ -79,6 +83,7 @@ mod halves;
 pub mod hdr;
 pub(crate) mod hudless;
 mod host;
+mod hostcaps;
 pub mod nvapi;
 mod indirect;
 pub mod list;
@@ -93,6 +98,7 @@ pub mod query;
 pub mod queue;
 mod queues;
 pub mod reflex;
+pub mod vendor;
 pub mod regions;
 pub mod resource;
 pub mod root;
@@ -102,6 +108,7 @@ mod sampler;
 pub mod shader_cache;
 pub mod shader_replace;
 pub mod sharpen;
+mod postfx;
 mod memory;
 mod shadow;
 mod safecopy;
@@ -112,6 +119,8 @@ mod nullviews;
 mod skinstat;
 pub mod signature;
 pub mod texevents;
+/// The title's culling chain waits for its pipelines (`LARP_CULL_FIRST`, DILIH's port).
+mod cullfirst;
 #[cfg(feature = "diagnostics")]
 mod pickwatch;
 #[cfg(feature = "diagnostics")]
@@ -201,3 +210,9 @@ pub use watch::{
 };
 
 pub mod hud_layout;
+
+/// A switch that is on unless its variable is `0` (the DILIH ports' `LARP_*`
+/// switches, on by default).
+pub(crate) fn switch_on(name: &str) -> bool {
+    std::env::var(name).map_or(true, |v| v.trim() != "0")
+}

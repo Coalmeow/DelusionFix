@@ -8,16 +8,16 @@ Community bug-fix patches, 8 GB low-VRAM optimizations, and a standalone GPU lau
 ---
 
 > [!TIP]
-> **Latest Release — [`v1.2.0`](https://github.com/DelusionalWizard/DelusionFix/releases/tag/v1.2.0):** Adds custom/uncapped FPS (`options.ini` / `F10`), repo-included launcher templates & one-step build (`template/` + `build.cmd`), host-side XMA2 audio carry, `slot_ensure` range-allocator race fix, `v_interp_p2_f16` smoke/fire/blood fix, AMD null-descriptor & compiler-guard fixes, shader cache coalescing, wave32 shadow/water & >1440p indirect-tile fixes, and full DualSense PS5 adaptive trigger/haptics support.
+> **Latest Release — [`v1.3.0`](https://github.com/DelusionalWizard/DelusionFix/releases/tag/v1.3.0):** Ports DILIH 1.1 improvements on top of `v1.2.0` — adds **DLSS Ray Reconstruction (`dlss-rr`)** with G-buffer decode, **FidelityFX CAS** sharpener (`LARP_SHARPEN_MODE=cas`), **LumaSharpen / Vibrance / `LARP_NO_VIGNETTE`** post-FX, low-FPS XMA2 audio continuity (`Pro Audio` MMCSS + holdover), `cullfirst` & `LARP_WARM=used` / `LARP_COMPILE_ASYNC`, AMD conservative shader retries & wave/loop lowering, discrete-over-integrated adapter auto-selection & Pascal/older-GPU fallbacks, `dred-next-start` crash diagnostics, NVIDIA DXCache RAM trim, and hybrid P+E CPU thread pool sizing.
 
 ## Which Download Should I Use?
 
-Download prebuilt zips from **[Releases (`v1.2.0`)](https://github.com/DelusionalWizard/DelusionFix/releases/latest)** — **or** clone the repo and run `.\build.cmd` to build straight into `dist\` using [`template/`](template/) without downloading a release zip:
+Download prebuilt zips from **[Releases (`v1.3.0`)](https://github.com/DelusionalWizard/DelusionFix/releases/latest)** — **or** clone the repo and run `.\build.cmd` to build straight into `dist\` using [`template/`](template/) without downloading a release zip:
 
 | File | Best For | What It Includes |
 | :--- | :--- | :--- |
-| **`DelusionFix8GB.zip`** | **8 GB GPUs** (RTX 3060 Ti / 3070 / 4060, RX 6600 / 7600, etc.) | All `v1.2.0` fixes **plus** tighter low-VRAM budgets and faster memory cleanup (auto-activates under `10 GiB` GPU budget). Bundles `LarpGpuFixer.exe`. |
-| **`DelusionFix.zip`** | **10 GB+ GPUs** | All `v1.2.0` crash, shader/shadow/descriptor, audio, pipeline-coalescing, FG/pacing, custom FPS, DualSense, and controller fixes. Bundles `LarpGpuFixer.exe`. |
+| **`DelusionFix8GB.zip`** | **8 GB GPUs** (RTX 3060 Ti / 3070 / 4060, RX 6600 / 7600, etc.) | All `v1.3.0` fixes **plus** tighter low-VRAM budgets and faster memory cleanup (auto-activates under `10 GiB` GPU budget). Bundles `LarpGpuFixer.exe`. |
+| **`DelusionFix.zip`** | **10 GB+ GPUs** | All `v1.3.0` crash, shader/shadow/descriptor, audio, DLSS-RR/CAS/post-FX, pipeline/AMD/driver, FG/pacing, custom FPS, DualSense, and controller fixes. Bundles `LarpGpuFixer.exe`. |
 | **`LarpGpuFixer.exe`** | Quick standalone GPU / launch repair | Same tool bundled inside both zips. Diagnoses `-1073740791` / `0x887A0004`, forces Windows High-Performance GPU (fixes Intel iGPU crashes on laptops), verifies `bin\` files, and applies NVIDIA shader heap settings. |
 
 ---
@@ -139,9 +139,15 @@ The complete Rust source code for both `larp-src/` and `larp-gpu-fixer/` is incl
 
 ---
 
-## Summary of Fixes Included (v1.2.0)
+## Summary of Fixes Included (v1.3.0)
 
-### New in v1.2.0 (DelusionFix + Upstream Community Fixes)
+### New in v1.3.0 (Ported from DILIH 1.1)
+- **DLSS Ray Reconstruction & Visual Post-FX:** Added `dlss-rr` upscaler option (`F10` / `LARP_UPSCALER=dlss-rr`, `LARP_DLSS_RR_PRESET`, G-buffer guide decode & camera matrices with seamless fallback to Super Resolution), AMD **FidelityFX CAS** sharpener (`LARP_SHARPEN_MODE=cas`) alongside NIS, **LumaSharpen** (`LARP_LUMASHARPEN`) & **Vibrance** (`LARP_VIBRANCE`), **`LARP_NO_VIGNETTE=1`**, and opt-in **`LARP_RT_FAST_TRACE`**.
+- **Low-FPS Audio Continuity & XMA2 Polish:** Preserved DelusionFix's `PR #722` `VXO2` overlap carry while adding MMCSS `"Pro Audio"` + `THREAD_PRIORITY_TIME_CRITICAL` (`LARP_AUDIO_PRIORITY`), configurable `60 ms` lookahead buffer (`LARP_AUDIO_BUFFER_MS`), `50 ms` starvation holdover (`LARP_XMA_HOLD_MS`), and immediate starvation refills (`LARP_XMA_REFILL`).
+- **Pipeline Warmup, Culling & Driver/AMD Stability:** Added `cullfirst` (`LARP_CULL_FIRST`), `LARP_WARM=used|all|off` (`used` shaders index + SDK-versioned blob scope), `LARP_COMPILE_ASYNC`, `LARP_FILLED_LEVELS` placed-texture mip readiness, conservative `retry_conservative` shader retries & AMD Windows lowering (`LARP_BVH_FENCES`, `LARP_JOIN_EDGES`, `LARP_LOOP_EXIT`, `LARP_MAD64_CARRY_DWORDS`, `unpinned_on` wave pins), `indirect` draw guard/bounds (keeping 4-way split), and `past_by_element` 4 GiB view guard.
+- **Adapter Selection, Memory & Diagnostics:** Added `vendor::at_device` + `hostcaps` feature-tier/Pascal checks (`LARP_PRETEND_GPU=pascal`), discrete-over-integrated adapter auto-selection (`LARP_D3D12_ADAPTER`), NVIDIA `DXCache` `VirtualUnlock` working-set trim (`LARP_DRIVER_CACHE_TRIM`), `dred-next-start` automatic crash diagnostics marker, and topology-aware CPU thread pool sizing (`LARP_THREADS_AUTO`).
+
+### Included from v1.2.0 (DelusionFix + Upstream Community Fixes)
 - **Custom / Uncapped FPS (#5):** Added `90`, `120`, `144`, `240`, and `uncapped` presets to `F10` (`larp-game/src/settings.rs`) and enabled any custom integer cap `1..=1000` or `uncapped`/`unlimited`/`0` in `options.ini` & `LARP_FRAME_RATE`.
 - **In-Repo Launcher Templates & Build Stager (#4):** Added non-binary runtime wrappers in `template/` (`configure.cmd`, `series-s.cmd`, `series-x.cmd`, `options.ini`, `bindings.ini`, `bin/*.ps1`) and root `build.ps1` so anyone can build from source straight into a runnable `dist\` folder without downloading a separate `release.zip`.
 - **Audio & Range Allocator Stability:** Fixed host-side XMA2 overlap carry so small overlap buffers no longer drop voice/TV/phone audio seams ([PR #722](https://github.com/gamingwithhomie/larp/pull/722)), and serialized the title's 16-bit range-allocator `slot_ensure` with `-1` link guard to prevent long-session freezes and wild writes ([PR #709](https://github.com/gamingwithhomie/larp/pull/709)).
