@@ -124,7 +124,13 @@ Include **`logs\play.log`** and the output of **`LarpGpuFixer.exe`** when report
 
 ## Antivirus / VirusTotal Note
 
-Unsigned, freshly compiled Windows binaries (`LarpGpuFixer.exe`, `larp.exe`) can trigger generic heuristic false positives on some scanners (for example, Webroot `W32.Malware.94DD328`). The complete Rust source code for both `larp-src/` and `larp-gpu-fixer/` is included in this repository so you can inspect everything or compile from source yourself.
+Unsigned, freshly compiled Windows binaries (`LarpGpuFixer.exe`, `larp.exe`) bundled inside `.zip` archives alongside `.cmd` launcher scripts (`configure.cmd`, `series-s.cmd`, `series-x.cmd`) can trigger generic heuristic false positives on several VirusTotal engines that share the same heuristic signature:
+
+- **BitDefender / Arcabit / Emsisoft / eScan / GData / VIPRE:** `CMD:Heur.BZC.PZQ.Boxter.1174.60028F06` *(shared BitDefender archive/script heuristic)*
+- **Bkav Pro:** `W32.Malware.94DD328`
+- **CTX:** `Zip.unknown.boxter`
+
+The complete Rust source code for both `larp-src/` and `larp-gpu-fixer/` is included in this repository so you can inspect everything or compile from source yourself.
 
 ---
 
