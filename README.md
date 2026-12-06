@@ -7,14 +7,17 @@ Community bug-fix patches, 8 GB low-VRAM optimizations, and a standalone GPU lau
 
 ---
 
+> [!TIP]
+> **Latest Release — [`v1.2.0`](https://github.com/DelusionalWizard/DelusionFix/releases/tag/v1.2.0):** Adds custom/uncapped FPS (`options.ini` / `F10`), repo-included launcher templates & one-step build (`template/` + `build.cmd`), host-side XMA2 audio carry, `slot_ensure` range-allocator race fix, `v_interp_p2_f16` smoke/fire/blood fix, AMD null-descriptor & compiler-guard fixes, shader cache coalescing, wave32 shadow/water & >1440p indirect-tile fixes, and full DualSense PS5 adaptive trigger/haptics support.
+
 ## Which Download Should I Use?
 
-Download from the **[Releases page](https://github.com/DelusionalWizard/DelusionFix/releases)**:
+Download prebuilt zips from **[Releases (`v1.2.0`)](https://github.com/DelusionalWizard/DelusionFix/releases/latest)** — **or** clone the repo and run `.\build.cmd` to build straight into `dist\` using [`template/`](template/) without downloading a release zip:
 
 | File | Best For | What It Includes |
 | :--- | :--- | :--- |
-| **`DelusionFix8GB.zip`** | **8 GB GPUs** (RTX 3060 Ti / 3070 / 4060, RX 6600 / 7600, etc.) | All stability/crash fixes **plus** tighter low-VRAM budgets and faster memory cleanup (auto-activates under `10 GiB` GPU budget). Bundles `LarpGpuFixer.exe`. |
-| **`DelusionFix.zip`** | **10 GB+ GPUs** | All crash, 1440p, pipeline stall, descriptor memory, audio, DLSS-FG pacing, and controller input fixes. Bundles `LarpGpuFixer.exe`. |
+| **`DelusionFix8GB.zip`** | **8 GB GPUs** (RTX 3060 Ti / 3070 / 4060, RX 6600 / 7600, etc.) | All `v1.2.0` fixes **plus** tighter low-VRAM budgets and faster memory cleanup (auto-activates under `10 GiB` GPU budget). Bundles `LarpGpuFixer.exe`. |
+| **`DelusionFix.zip`** | **10 GB+ GPUs** | All `v1.2.0` crash, shader/shadow/descriptor, audio, pipeline-coalescing, FG/pacing, custom FPS, DualSense, and controller fixes. Bundles `LarpGpuFixer.exe`. |
 | **`LarpGpuFixer.exe`** | Quick standalone GPU / launch repair | Same tool bundled inside both zips. Diagnoses `-1073740791` / `0x887A0004`, forces Windows High-Performance GPU (fixes Intel iGPU crashes on laptops), verifies `bin\` files, and applies NVIDIA shader heap settings. |
 
 ---
