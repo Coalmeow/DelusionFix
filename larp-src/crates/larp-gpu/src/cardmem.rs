@@ -220,7 +220,7 @@ pub fn texture_drop_status() -> String {
     if TEXTURE_DROP_PLACED.load(Relaxed) {
         String::new()
     } else {
-        "not in effect: the title's band choice is not the layer's on this build".to_owned()
+        larp_core::i18n::text("status.texture_drop_inactive").to_owned()
     }
 }
 
@@ -254,6 +254,10 @@ pub(crate) fn over_target() -> bool {
     figures().is_some_and(|f| f.used > f.target())
 }
 
+fn placeable_cap(budget: u64, low_vram: bool) -> u64 {
+    if low_vram { budget / 2 } else { budget / 10 * 8 }
+}
+
 /// Whether a copy of title memory of `bytes` may be made in the card's
 /// memory instead of the PC's (`crate::shadow`): with it the use stays
 /// under half of the budget on low-VRAM cards (`< 10 GiB`), or four fifths
@@ -261,10 +265,6 @@ pub(crate) fn over_target() -> bool {
 /// and targets are on the card. With no figures, it may. What was allowed
 /// since the frame's look is counted with the use: a load makes many
 /// copies between two looks.
-fn placeable_cap(budget: u64, low_vram: bool) -> u64 {
-    if low_vram { budget / 2 } else { budget / 10 * 8 }
-}
-
 pub(crate) fn may_place(bytes: u64) -> bool {
     let Some(f) = figures() else { return true };
     let cap = placeable_cap(f.budget, low_vram());
@@ -382,12 +382,12 @@ pub(crate) fn line(a: &crate::hostmem::Account, kept: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::placeable_cap;
 
     #[test]
     fn low_vram_placeable_cap_reserves_half_budget() {
-        let b8 = 7_100 << 20;
-        assert_eq!(placeable_cap(b8, true), b8 / 2);
-        assert_eq!(placeable_cap(16 << 30, false), (16u64 << 30) / 10 * 8);
+        let budget = 8u64 << 30;
+        assert_eq!(placeable_cap(budget, true), budget / 2);
+        assert_eq!(placeable_cap(budget, false), budget / 10 * 8);
     }
 }

@@ -14,6 +14,9 @@
 //! only on a Series S; `apps/larp` detours its pick, after [`prepare`]
 //! or [`crate::fsr::prepare`] said one of the two is ready.
 //!
+//! DittoSR ([`DITTO`]) is a third answer, on the FSR path with its own
+//! FidelityFX runtime ([`crate::ffx::Library::Ditto`]).
+//!
 //! Which upscaler answers (the title's own, DLSS or FSR), and at what part
 //! of the output size the title renders for DLSS or FSR, is asked for at any
 //! time ([`ask_upscaler`], [`ask_scale`]: the layer's settings) and taken up
@@ -63,6 +66,7 @@ pub fn wanted() -> bool {
 pub const OWN: u32 = 0;
 pub const DLSS: u32 = 1;
 pub const FSR: u32 = 2;
+pub const DITTO: u32 = 3;
 /// Asked for: the default ([`ask_upscaler`]).
 const DEFAULT: u32 = u32::MAX;
 
@@ -78,7 +82,7 @@ const NOT_TAKEN: u64 = u64::MAX;
 const UPSCALER_SHIFT: u32 = 32;
 
 /// Why DLSS and FSR, by their number less one, cannot answer in this run.
-static MISSING: [OnceLock<String>; 2] = [const { OnceLock::new() }; 2];
+static MISSING: [OnceLock<String>; 3] = [const { OnceLock::new() }; 3];
 
 /// The title's request for its frame reset (`g_frame_reset_request`, a
 /// byte), as an address; 0 where the reset is not hooked, and what is asked
@@ -101,7 +105,8 @@ const GRID: i32 = 16;
 fn ready(upscaler: u32) -> bool {
     match upscaler {
         DLSS => NGX.get().is_some(),
-        FSR => crate::fsr::ready(),
+        FSR => crate::fsr::ready(crate::ffx::Library::Amd),
+        DITTO => crate::fsr::ready(crate::ffx::Library::Ditto),
         _ => true,
     }
 }
@@ -110,6 +115,7 @@ fn name(upscaler: u32) -> &'static str {
     match upscaler {
         DLSS => "DLSS",
         FSR => "FSR",
+        DITTO => "DittoSR",
         _ => "the title's own",
     }
 }
@@ -138,7 +144,7 @@ fn asked_for() -> u64 {
 /// number) for the default. From any thread, taken at the title's frame
 /// reset (module comment).
 pub fn ask_upscaler(which: Option<u32>) {
-    let which = which.filter(|w| matches!(*w, OWN | DLSS | FSR)).unwrap_or(DEFAULT);
+    let which = which.filter(|w| matches!(*w, OWN | DLSS | FSR | DITTO)).unwrap_or(DEFAULT);
     ASKED_UPSCALER.store(which, Relaxed);
 }
 
@@ -184,21 +190,32 @@ pub fn live() -> bool {
 /// when what is asked is taken; empty with nothing to say.
 pub fn status() -> String {
     if let Some(why) = NOT_USED.get() {
-        return format!("Not there: {why}.");
+        return larp_core::i18n::format("status.not_there", &[why]);
     }
     let mut said = Vec::new();
     let asked = ASKED_UPSCALER.load(Relaxed);
-    if matches!(asked, DLSS | FSR) && !ready(asked) {
-        let why = MISSING[asked as usize - 1].get().map_or("not readied", String::as_str);
-        said.push(format!("{} not there: {why}.", name(asked)));
+    if matches!(asked, DLSS | FSR | DITTO) && !ready(asked) {
+        let why = MISSING[asked as usize - 1]
+            .get()
+            .map(String::as_str)
+            .unwrap_or_else(|| larp_core::i18n::text("status.not_readied"));
+        said.push(larp_core::i18n::format("status.upscaler_missing", &[&name(asked), &why]));
     }
     match TAKEN.load(Relaxed) {
         taken if taken != NOT_TAKEN && taken != asked_for() => {
-            said.push(if live() { "Waits for the title's frame reset." } else { "Taken at the next start." }.to_owned());
+            let key = if live() { "status.waits_frame_reset" } else { "status.taken_next_start" };
+            said.push(larp_core::i18n::text(key).to_owned());
         }
         taken => match upscaler_of(if taken == NOT_TAKEN { asked_for() } else { taken }) {
-            DLSS => said.push("DLSS answers.".to_owned()),
-            FSR => said.push(crate::fsr::version().map_or("FSR answers.".to_owned(), |v| format!("FSR {v} answers."))),
+            DLSS => said.push(larp_core::i18n::text("status.dlss_answers").to_owned()),
+            DITTO => said.push(match crate::fsr::version(crate::ffx::Library::Ditto) {
+                Some(v) => larp_core::i18n::format("status.ditto_version_answers", &[&v]),
+                None => larp_core::i18n::text("status.ditto_answers").to_owned(),
+            }),
+            FSR => said.push(match crate::fsr::version(crate::ffx::Library::Amd) {
+                Some(v) => larp_core::i18n::format("status.fsr_version_answers", &[&v]),
+                None => larp_core::i18n::text("status.fsr_answers").to_owned(),
+            }),
             _ => {}
         },
     }
@@ -362,6 +379,7 @@ pub(crate) struct Layout {
     set_i32: usize,
     set_f32: usize,
     set_d3d12: usize,
+    set_pointer: usize,
     get_u32: usize,
     get_i32: usize,
     get_f32: usize,
@@ -374,6 +392,7 @@ const LAYOUTS: [Layout; 2] = [
         set_i32: 3,
         set_f32: 6,
         set_d3d12: 1,
+        set_pointer: 0,
         get_u32: 12,
         get_i32: 11,
         get_f32: 14,
@@ -384,6 +403,7 @@ const LAYOUTS: [Layout; 2] = [
         set_i32: 4,
         set_f32: 1,
         set_d3d12: 6,
+        set_pointer: 7,
         get_u32: 11,
         get_i32: 12,
         get_f32: 9,
@@ -437,6 +457,16 @@ impl Map {
         unsafe { f(self.params, name.as_ptr().cast(), value) };
     }
 
+    /// A pointer the feature reads at its evaluation (a matrix): it must stay
+    /// valid until then.
+    pub(crate) fn set_pointer(&self, name: &std::ffi::CStr, value: *const c_void) {
+        // SAFETY: as `set_u32`.
+        let f: unsafe extern "C" fn(*mut Params, *const u8, *const c_void) =
+            unsafe { std::mem::transmute(self.slot(self.layout.set_pointer)) };
+        // SAFETY: as `set_u32`.
+        unsafe { f(self.params, name.as_ptr().cast(), value) };
+    }
+
     /// A `Get` overload into eight bytes (wider than any of the kinds read).
     fn get(&self, index: usize, name: &std::ffi::CStr) -> Option<u64> {
         let mut out = 0u64;
@@ -460,6 +490,7 @@ impl Map {
 
 /// The core's functions and what init gave.
 pub(crate) struct Ngx {
+    pub(crate) capability: GetParams,
     pub(crate) allocate: GetParams,
     pub(crate) destroy: DestroyParams,
     pub(crate) create: CreateFeature,
@@ -476,6 +507,11 @@ unsafe impl Send for Ngx {}
 unsafe impl Sync for Ngx {}
 
 static NGX: OnceLock<Ngx> = OnceLock::new();
+
+/// NGX, once [`prepare`] made it ready.
+pub(crate) fn ngx() -> Option<&'static Ngx> {
+    NGX.get()
+}
 
 /// NGX's calls are not thread-safe: every one goes under this.
 static LOCK: Mutex<()> = Mutex::new(());
@@ -710,6 +746,7 @@ pub fn prepare() -> Result<String, String> {
     let preset = preset();
     let negate_jitter = std::env::var("LARP_DLSS_JITTER").as_deref() == Ok("negate");
     let _ = NGX.set(Ngx {
+        capability: get_capability,
         allocate,
         destroy,
         create,
@@ -891,12 +928,13 @@ pub extern "system" fn create_context(context: *mut *mut c_void, desc: *const u8
         return FFX_UNKNOWN_DESCTYPE;
     }
     let upscaler = match upscaler_of(taken()) {
-        OWN => [DLSS, FSR].into_iter().find(|&u| ready(u)).unwrap_or(DLSS),
+        OWN => [DLSS, FSR, DITTO].into_iter().find(|&u| ready(u)).unwrap_or(DLSS),
         u => u,
     };
     let (fsr, code) = match upscaler {
-        FSR => {
-            let (fsr, code) = crate::fsr::create(desc);
+        FSR | DITTO => {
+            let library = if upscaler == DITTO { crate::ffx::Library::Ditto } else { crate::ffx::Library::Amd };
+            let (fsr, code) = crate::fsr::create(library, desc);
             (Some(fsr), code)
         }
         _ => (None, FFX_OK),
@@ -1419,7 +1457,7 @@ unsafe impl Sync for Feature {}
 /// The report's line (diagnostics builds): what was counted since the last.
 #[cfg(feature = "diagnostics")]
 pub(crate) fn report(frames: f64) {
-    if NGX.get().is_none() && !crate::fsr::ready() {
+    if NGX.get().is_none() && !crate::fsr::ready(crate::ffx::Library::Amd) && !crate::fsr::ready(crate::ffx::Library::Ditto) {
         return;
     }
     let per = |v: &AtomicU64| v.swap(0, Relaxed) as f64 / frames;

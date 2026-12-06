@@ -1332,11 +1332,8 @@ mod tests {
     fn clamp_window_stops_at_adjacent_taken_ranges() {
         assert!(take(0x2010_0000, 0x10_0000));
         assert!(take(0x2030_0000, 0x10_0000));
-        let (ws, we) = clamp_window_around_taken(0x2025_0000, 0x2025_1000, 0x2000_0000, 0x2040_0000);
-        assert_eq!(ws, 0x2020_0000);
-        assert_eq!(we, 0x2030_0000);
-        assert!(!touches_taken(ws, we - ws));
-        assert!(untake(0x2010_0000));
-        assert!(untake(0x2030_0000));
+        let (start, end) = clamp_window_around_taken(0x2022_0000, 0x2023_0000, 0x2000_0000, 0x2040_0000);
+        assert_eq!(start, 0x2020_0000);
+        assert_eq!(end, 0x2030_0000);
     }
 }

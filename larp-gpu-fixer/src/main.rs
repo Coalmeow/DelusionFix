@@ -293,6 +293,10 @@ fn apply_nvidia_shader_heap(larp_exe: &Path) {
                 if code == 2 && (stderr.contains("unexpected argument") || stderr.contains("unrecognized subcommand")) {
                     continue;
                 }
+                let needs_admin = code == 2
+                    || (code != 0
+                        && (stderr.to_ascii_lowercase().contains("administrator")
+                            || stdout.to_ascii_lowercase().contains("administrator")));
                 match code {
                     0 => {
                         println!("  [OK] NVIDIA shader heap profile already configured or updated.");
@@ -305,7 +309,7 @@ fn apply_nvidia_shader_heap(larp_exe: &Path) {
                         println!("  [INFO] No NVIDIA driver action needed (exit code 3).");
                         return;
                     }
-                    2 => {
+                    _ if needs_admin => {
                         println!("  [NEED ADMIN] Updating NVIDIA driver profile requires Administrator rights.");
                         if prompt_yes_no("  Run elevated UAC prompt now to apply NVIDIA shader heap? [Y/n]: ") {
                             match run_elevated(larp_exe, candidate) {

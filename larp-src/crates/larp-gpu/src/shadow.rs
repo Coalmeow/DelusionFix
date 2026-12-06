@@ -222,7 +222,7 @@ pub(crate) static MERGE_SETTLES: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 
 /// the first room's walls were drawn in every run.
 const CARD_LEAST: u64 = 1 << 20;
 /// The most bytes of copies in the card's memory (their "before" twins not
-/// counted: a copy shaders write takes its size twice), and its low-VRAM cap.
+/// counted: a copy shaders write takes its size twice).
 const CARD_MOST: u64 = 1024 << 20;
 const CARD_MOST_LOW_VRAM: u64 = 384 << 20;
 
@@ -262,8 +262,8 @@ pub(crate) fn card_hash_bytes(size: u64) -> u64 {
 /// and below 1 GiB (the compare counts in 32 bits), and the
 /// host has what it takes (`Host::card_ready`).
 fn card_for(size: u64) -> Option<ID3D12Resource> {
-    let least = CARD_LEAST;
     let most = if crate::cardmem::low_vram() { CARD_MOST_LOW_VRAM } else { CARD_MOST };
+    let least = CARD_LEAST;
     if size < least || size >= 1 << 30 {
         return None;
     }
@@ -373,12 +373,12 @@ pub(crate) fn race(kind: usize, what: impl FnOnce() -> String) {
 /// window, if it is to be there ([`WINDOW_MAPPED_MOST`]).
 fn window_mapped_for(size: u64) -> Option<(ID3D12Resource, *mut u8)> {
     let host = host()?;
+    let room = crate::cardmem::may_place(size);
     let most = if crate::cardmem::low_vram() {
         WINDOW_MAPPED_MOST_LOW_VRAM
     } else {
         WINDOW_MAPPED_MOST
     };
-    let room = crate::cardmem::may_place(size);
     if !room || MAPPED[0].fetch_add(size, Ordering::Relaxed) + size > most {
         if room {
             MAPPED[0].fetch_sub(size, Ordering::Relaxed);
@@ -524,8 +524,8 @@ pub(crate) fn relay_fetched(number: u64) {
 #[derive(Default)]
 struct Pending {
     list: Vec<(usize, usize)>,
-    set: std::collections::HashSet<(usize, usize)>,
-    closed: std::collections::HashSet<(usize, usize)>,
+    set: crate::host::FastSet<(usize, usize)>,
+    closed: crate::host::FastSet<(usize, usize)>,
 }
 
 impl Pending {
@@ -565,7 +565,7 @@ impl std::ops::Deref for Pending {
 }
 
 #[derive(Default)]
-struct Flights(std::collections::HashMap<(usize, usize), (u32, u64)>);
+struct Flights(crate::host::FastMap<(usize, usize), (u32, u64)>);
 
 impl Flights {
     /// Submission `number` declares `range`: counted once for it, however
@@ -1488,12 +1488,12 @@ pub(crate) fn let_go_idle() {
             return;
         }
         let mut idle_ms = crate::host::ram_idle_ms(crate::host::available_physical_ram());
-        if let Some(f) = crate::cardmem::figures() {
-            if f.used > f.target() {
-                idle_ms = idle_ms.min(500);
-            } else if crate::cardmem::low_vram() && f.used > f.budget * 3 / 4 {
-                idle_ms = idle_ms.min(1_500);
-            }
+        if crate::cardmem::over_target() {
+            idle_ms = idle_ms.min(500);
+        } else if crate::cardmem::low_vram()
+            && crate::cardmem::figures().is_some_and(|f| f.used > f.budget * 3 / 4)
+        {
+            idle_ms = idle_ms.min(1500);
         }
         let idle: Vec<(u64, u64)> = map
             .iter()
@@ -1817,7 +1817,7 @@ impl Shadow {
     fn owned_copy(start: u64, len: u64, window: bool) -> Option<Shadow> {
         let size = len.next_multiple_of(1 << 16);
         let pooled = if window { None } else { crate::poolheap::buffer(start as usize, size) }.and_then(|(heap, offset)| {
-            let buffer = host()?.uav_buffer_from(&heap, offset, size).filter(|buffer| crate::poolheap::hold(buffer, &heap));
+            let buffer = host()?.owned_title_buffer(size, Some((&heap, offset))).filter(|buffer| crate::poolheap::hold(buffer, &heap));
             if buffer.is_none() {
                 crate::poolheap::refused();
             }
@@ -1825,7 +1825,7 @@ impl Shadow {
         });
         let buffer = match pooled {
             Some(buffer) => buffer,
-            None => host()?.uav_buffer(crate::hostmem::Pool::Copies, size)?,
+            None => host()?.owned_title_buffer(size, None)?,
         };
         crate::host::name(&buffer, || format!("title memory {start:#x}+{len:#x}, the GPU's"));
         // SAFETY: a live buffer.
@@ -2353,8 +2353,14 @@ impl Shadow {
     pub(crate) fn copy_back_done(&self, ranges: &[(usize, usize)]) {
         let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         let free = self.flights.lock().unwrap_or_else(|e| e.into_inner()).done(ranges);
-        let free: std::collections::HashSet<(usize, usize)> = free.into_iter().collect();
-        pending.retain(|r| !free.contains(r));
+        if !free.is_empty() {
+            if free.len() <= 8 {
+                pending.retain(|r| !free.contains(r));
+            } else {
+                let free: crate::host::FastSet<(usize, usize)> = free.into_iter().collect();
+                pending.retain(|r| !free.contains(r));
+            }
+        }
         if !pending.is_empty() || self.card.is_some() {
             return;
         }

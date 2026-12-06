@@ -93,8 +93,10 @@ licenses = none        ; none, all, ultimate, vcp
 ```
 
 ### Optional Environment Variables (Advanced)
-- `LARP_PIPELINE_WORKERS` — Set `1`–`24` before launching if you want to manually override shader/PSO compiler worker threads.
-- `LARP_LOW_VRAM` *(in `DelusionFix8GB`)* — Set `1` to force low-VRAM mode on larger GPUs or `0` to disable automatic `< 10 GiB` detection.
+- `LARP_PIPELINE_WORKERS` *(or `LARP_PRELOAD_THREADS`)* — Set `1`–`32` (or `low` / `medium` / `high` / `max`) before launching to override shader/PSO compiler worker threads (defaults to capped `2`–`6` on AMD GPUs).
+- `LARP_PIPELINE_WAIT_MS` — Per-frame wait budget in milliseconds for graphics pipeline compilation (e.g., `8`) to reduce mid-drive hitches.
+- `LARP_LOW_VRAM` — Set `1` to force low-VRAM mode on larger GPUs or `0` to disable automatic `< 10 GiB` detection.
+- `LARP_CONTROLS` / `LARP_PROMPTS` / `LARP_DS_TRIGGERS` / `LARP_HDR` / `LARP_EXPOSURE` — See [`larp-src/docs/environment-variables.md`](larp-src/docs/environment-variables.md) for the full list.
 - `LARP_LOG` — Custom `tracing` filter (default logs to `logs\play.log`).
 
 ---
@@ -118,7 +120,7 @@ licenses = none        ; none, all, ultimate, vcp
 3. Re-run `configure.cmd` or copy your settings into the new `options.ini`.
 
 ### Reporting Issues
-Include **`logs\play.log`** and the output of **`LarpGpuFixer.exe`** when reporting crashes.
+Include **`logs\play.log`** (rename to **`play.txt`** or zip it—or run `bin\larp.exe zip-logs` to create a username-stripped archive) and the output of **`LarpGpuFixer.exe`** when reporting crashes.
 
 ---
 
@@ -134,13 +136,21 @@ The complete Rust source code for both `larp-src/` and `larp-gpu-fixer/` is incl
 
 ---
 
-## Summary of Fixes Included
+## Summary of Fixes Included (v1.1.0 Merged Build)
 
-- **1440p Crash & Settings:** Sized `backbuffer_budget_for` using exact 64 KiB tile footprints (`2560x1440` -> `0x05E0_0000`, keeping leftover block capacity under the `2 MiB` breakpoint check), allowed `at_launch` `settings.ini` values like `resolution` to apply on startup, ensured save parent directories exist, and deferred `RUN_OUTPUT` latching in `ui_layout` until non-zero dimensions arrive.
-- **Pipeline Stalls & Panic Hangs:** Switched `quad_pipeline()` to non-blocking `make::ready_async()`, caught `p.make()` panics in `run_make` so `WAITING`/`DONE` states settle cleanly, added `LARP_PIPELINE_WORKERS`, and capped AMD (`0x1002`) concurrent PSO workers (`2`–`6`).
+### Upstream Community Enhanced Fork (`larp-main`) Merged
+- **Audio & Voice:** Phone-call/voice fix (`xapu.dll` / `acphal.dll` `DECODE_CONVERT_OPUS`, `CONVERT_PCM`, XMA2 overlap carry) and `chad.dll` partitioned FFT convolution reverb.
+- **Display, Resolutions & HDR:** Ultrawide/custom output UI pool scaling (`1440p` = `0x05E0_0000`, `3440x1440`, etc.), native `HDR10`, `LARP_DISPLAY_MODE` / `LARP_DISPLAY_REFRESH`, and live `F10` Exposure slider.
+- **Shaders, Drivers & Diagnostics:** `nv-profile --mb 1024|2048` + `advisor.rs` startup checks, `ziplogs` sanitized bundler, AMD `amdxc64` / `size_view_handle` / `cad3ecfdcdcf2a7d` fixes, `heap-2097152` shader variants, `DirectStorage`/`preload` tuning, and wave64 stall-guard retry.
+- **Input, Mods & Localization:** Raw Input mouse look, native DualSense/DS4 adaptive triggers & lightbar, PlayStation/PC key prompts, built-in `mods\` DLL/ASI loader, `MVFG` / `DLSS` / `FSR` / `DittoSR` frame gen backends, and 9-language UI localization.
+
+### DelusionFix & DelusionFix8GB Custom Patches Merged On Top
+- **Settings & Startup:** Create missing `settings.ini` parent directories cleanly on save (`settings.rs`) and add `nvprofile` CLI alias compatibility in `main.rs` alongside `LarpGpuFixer.exe` (`nv-profile --mb 2048` / legacy fallback + UAC detection).
+- **Pipeline Stalls & Panic Hangs:** Switched `quad_pipeline()` to non-blocking `make::ready_async()`, caught `p.make()` panics in `run_make` with RAII cleanup (`WAITING`/`DONE` always settle), supported `LARP_PIPELINE_WORKERS` alongside `LARP_PRELOAD_THREADS`, and capped AMD (`0x1002`) default PSO workers (`2`–`6`).
 - **Memory & GPU Window Stability:** Freed cold descriptor `Built` buffers after 16 idle resets (`draw.rs`) and clamped `shadow::loose` windows against adjacent taken/owned GPU ranges (`regions.rs` / `shadow.rs`).
-- **Audio, Frame Gen & Input:** Added `512`-frame convolution + dry gain pass-through (`dsp.rs`), paced `dlssfg::present()` when `catch_up()` presents a late kept frame, and fixed `F10` menu controller lockout caused by analog stick drift (`gameinput.rs` / `menu.rs`).
-- **Low-VRAM Mode (`DelusionFix8GB`):** On `< 10 GiB` budgets (`LARP_LOW_VRAM=1`/`0`), tightened `cardmem::may_place` cap from 80% to 50%, capped carded copies (`384 MiB`) and mapped windows (`768 MiB`), used `1 MiB` loose windows, gated `Pool::Bind` scratch allocations, lowered `texheap` block size to `32 MiB`, shortened `let_go_idle` to `500 ms` over target, and shortened `sparse` idle tile unmap to `250 ms`.
+- **DSP & Frame Gen Pacing:** Generalized `chad.dll` FFT `ConvolutionState` for both `512`- and `1024`-sample mono convolution (`dsp.rs`) and paced `dlssfg::present()` when `catch_up()` presents a late kept frame.
+- **F10 Menu Stick-Drift Fix:** Added `PadState::buttons_pressed()` (`gameinput.rs`) and bounded `swallow_until` (`400 ms` in `settings/menu.rs`) so analog stick drift cannot trap inputs after closing `F10`.
+- **Low-VRAM Mode (`DelusionFix8GB`):** On `< 10 GiB` budgets (`LARP_LOW_VRAM=1`/`0`), tightened `cardmem::may_place` cap from 80% to 50%, capped carded copies (`384 MiB`) and mapped windows (`768 MiB`), used `1 MiB` loose windows, gated `Pool::Bind` scratch allocations, lowered `texheap` block size to `32 MiB`, shortened `let_go_idle` to `500 ms` over target (`1500 ms` > 75% budget), and shortened `sparse` idle tile unmap to `250 ms`.
 
 ---
 
@@ -162,6 +172,7 @@ cargo build --release
 
 ## Credits & License
 
+- **[gamingwithhomie/larp](https://github.com/gamingwithhomie/larp)** Community Enhanced Fork (merged as the `v1.1.0` base, GPL-3.0-or-later)
 - **[VIctory](https://github.com/Marvisak/VIctory)** by Marvisak and contributors (GPL-3.0-or-later)
 - **[XCL](https://github.com/ivall/xcl)** by ivall and contributors (GPL-2.0-only)
 - **[Darner](https://git.gtahub.st/TrustNo1/Darner)** by TrustNo1 and contributors (GPL-3.0)

@@ -1,13 +1,3 @@
-/target/
+/target
 **/*.rs.bk
-*.pdb
-*.log
-*.log.err
-cache/
-data/
-logs/
-game-dir.txt
-options.ini
-settings.ini
-.DS_Store
-Thumbs.db
+

@@ -61,13 +61,11 @@ unsafe extern "C" {
     fn larp_d3d12ma_blocks(heaps: *mut c_void, count: *mut u64, bytes: *mut u64);
 }
 
-/// The default size of a heap of the pools': textures of up to this are
-/// cut from such heaps (`BLOCK_LOW_VRAM` on cards under 10 GiB to reduce
-/// pool fragmentation).
+/// The size of a heap of the pools': textures of up to this are cut from
+/// such heaps (the allocator's own default size for its heaps).
 pub(crate) const BLOCK: u64 = 64 << 20;
 const BLOCK_LOW_VRAM: u64 = 32 << 20;
 
-/// Heap block size chosen for this adapter's VRAM budget.
 pub(crate) fn block_size() -> u64 {
     if crate::cardmem::low_vram() { BLOCK_LOW_VRAM } else { BLOCK }
 }
@@ -85,7 +83,6 @@ static ALLOCATOR: OnceLock<Option<Allocator>> = OnceLock::new();
 fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
     ALLOCATOR
         .get_or_init(|| {
-            let block = block_size();
             // SAFETY: plain queries and object creation; the allocator
             // holds the device and the adapter it is given.
             let made = unsafe {
@@ -93,6 +90,7 @@ fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
                     let adapter: IDXGIAdapter = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))?
                         .EnumAdapterByLuid(host.device.GetAdapterLuid())?;
                     let mut allocator = std::ptr::null_mut();
+                    let block = block_size();
                     larp_d3d12ma_create(host.device.as_raw(), adapter.as_raw(), block, &mut allocator).ok()?;
                     Ok(Allocator(allocator))
                 })()
@@ -102,7 +100,7 @@ fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
                     tracing::info!(
                         "placed textures: host textures cut from D3D12 Memory Allocator's heaps of {} MB in the \
                          layer's pools, a heap made while the card's budget allows",
-                        block >> 20
+                        block_size() >> 20
                     );
                     Some(allocator)
                 }
