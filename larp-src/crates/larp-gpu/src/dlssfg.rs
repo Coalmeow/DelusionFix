@@ -1294,10 +1294,14 @@ fn make_ngx(list: &ID3D12GraphicsCommandList, picture: (u32, u32, i32), render: 
     map.set_u32(c"VisibilityNodeMask", 1);
     map.set_u32(c"Width", picture.0);
     map.set_u32(c"Height", picture.1);
+    map.set_u32(c"DLSSG.Width", picture.0);
+    map.set_u32(c"DLSSG.Height", picture.1);
     map.set_u32(c"DLSSG.BackbufferFormat", picture.2 as u32);
     map.set_u32(c"DLSSG.InternalWidth", render[0]);
     map.set_u32(c"DLSSG.InternalHeight", render[1]);
     map.set_u32(c"DLSSG.DynamicResolution", 0);
+    map.set_u32(c"DLSSG.UserInterfaceRecompositionEnabled", 0);
+    map.set_u32(c"DLSSG.LiteCandidateBlendingEnabled", 0);
     let mut handle = std::ptr::null_mut();
     // SAFETY: an open list of ours, a map of the core's and its out pointer.
     let result = unsafe { (ngx.create)(list.as_raw(), NGX_FEATURE_FRAME_GENERATION, params, &mut handle) };
@@ -1325,9 +1329,20 @@ struct Evaluation<'a> {
     earlier_to_clip: [[f32; 4]; 4],
     reset: bool,
     count: u32,
+    frame_id: u64,
     /// The colour without the interface (`crate::hudless`), read as
     /// `DLSSG.HUDLess`; none: the input stays empty.
     hudless: Option<&'a ID3D12Resource>,
+}
+
+/// Checks whether a captured hudless texture matches the kept picture's size
+/// and format so NGX / FSR / MVFG do not reject mismatched inputs.
+fn hudless_fit<'a>(hudless: Option<&'a ID3D12Resource>, kept: &ID3D12Resource) -> Option<&'a ID3D12Resource> {
+    hudless.filter(|h| {
+        // SAFETY: both are live D3D12 resources for this call.
+        let (a, b) = unsafe { (h.GetDesc(), kept.GetDesc()) };
+        (a.Width, a.Height, a.Format) == (b.Width, b.Height, b.Format)
+    })
 }
 
 /// Evaluates NGX's generated frame `index` (from 1) on `list`; the result
@@ -1341,6 +1356,8 @@ fn evaluate(list: &ID3D12GraphicsCommandList, e: &Evaluation, index: u32) -> u32
     let identity = single(&[[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]]);
     let [right, up, forward, at] = view.axes();
     let (width, height) = (inputs.render[0].max(1) as f32, inputs.render[1].max(1) as f32);
+    let picture = [e.pictures.made_for.0, e.pictures.made_for.1];
+    let hudless_size = if e.hudless.is_some() { picture } else { [0, 0] };
     let scale = |v: f32| if v == 0.0 { 1.0 } else { v };
     let _held = crate::dlss::lock();
     map.set_resource(c"DLSSG.Backbuffer", e.pictures.kept.as_raw());
@@ -1358,6 +1375,7 @@ fn evaluate(list: &ID3D12GraphicsCommandList, e: &Evaluation, index: u32) -> u32
     map.set_resource(c"DLSSG.OutputDisableInterpolation", std::ptr::null_mut());
     map.set_u32(c"DLSSG.MultiFrameCount", e.count);
     map.set_u32(c"DLSSG.MultiFrameIndex", index);
+    map.set_u64(c"DLSSG.BackbufferFrameID", e.frame_id);
     map.set_pointer(c"DLSSG.CameraViewToClip", to_clip.as_ptr().cast());
     map.set_pointer(c"DLSSG.ClipToCameraView", from_clip.as_ptr().cast());
     map.set_pointer(c"DLSSG.ClipToLensClip", identity.as_ptr().cast());
@@ -1389,15 +1407,27 @@ fn evaluate(list: &ID3D12GraphicsCommandList, e: &Evaluation, index: u32) -> u32
     map.set_u32(c"DLSSG.DepthInverted", u32::from(inputs.depth_inverted));
     map.set_u32(c"DLSSG.CameraMotionIncluded", 1);
     map.set_u32(c"DLSSG.Reset", u32::from(e.reset && index == 1));
+    map.set_u32(c"DLSSG.AutomodeOverrideReset", 0);
     map.set_u32(c"DLSSG.NotRenderingGameFrames", 0);
     map.set_u32(c"DLSSG.OrthoProjection", 0);
+    map.set_f32(c"DLSSG.MvecInvalidValue", f32::MAX);
     map.set_u32(c"DLSSG.MvecDilated", 0);
     map.set_u32(c"DLSSG.MvecJittered", u32::from(inputs.vectors_jittered));
     map.set_u32(c"DLSSG.MenuDetectionEnabled", 0);
-    // The title's textures may be larger than the part a frame uses.
+    map.set_u32(c"DLSSG.BidirectionalDistortionFieldLowPrecision.IsLowPrecision", 0);
+    map.set_f32(c"DLSSG.BidirectionalDistortionFieldLowPrecision.Bias", 0.0);
+    map.set_f32(c"DLSSG.BidirectionalDistortionFieldLowPrecision.Scale", 0.0);
+    map.set_f32(c"DLSSG.MinRelativeLinearDepthObjectSeparation", 40.0);
     for (base, size, used) in [
         ([c"DLSSG.MVecsSubrectBaseX", c"DLSSG.MVecsSubrectBaseY"], [c"DLSSG.MVecsSubrectWidth", c"DLSSG.MVecsSubrectHeight"], inputs.vectors_size),
         ([c"DLSSG.DepthSubrectBaseX", c"DLSSG.DepthSubrectBaseY"], [c"DLSSG.DepthSubrectWidth", c"DLSSG.DepthSubrectHeight"], inputs.render),
+        ([c"DLSSG.HUDLessSubrectBaseX", c"DLSSG.HUDLessSubrectBaseY"], [c"DLSSG.HUDLessSubrectWidth", c"DLSSG.HUDLessSubrectHeight"], hudless_size),
+        ([c"DLSSG.UISubrectBaseX", c"DLSSG.UISubrectBaseY"], [c"DLSSG.UISubrectWidth", c"DLSSG.UISubrectHeight"], [0, 0]),
+        ([c"DLSSG.UIAlphaSubrectBaseX", c"DLSSG.UIAlphaSubrectBaseY"], [c"DLSSG.UIAlphaSubrectWidth", c"DLSSG.UIAlphaSubrectHeight"], [0, 0]),
+        ([c"DLSSG.BidirectionalDistortionFieldSubrectBaseX", c"DLSSG.BidirectionalDistortionFieldSubrectBaseY"], [c"DLSSG.BidirectionalDistortionFieldSubrectWidth", c"DLSSG.BidirectionalDistortionFieldSubrectHeight"], [0, 0]),
+        ([c"DLSSG.InputBackbufferSubrectBaseX", c"DLSSG.InputBackbufferSubrectBaseY"], [c"DLSSG.InputBackbufferSubrectWidth", c"DLSSG.InputBackbufferSubrectHeight"], picture),
+        ([c"DLSSG.OutputInterpolatedSubrectBaseX", c"DLSSG.OutputInterpolatedSubrectBaseY"], [c"DLSSG.OutputInterpolatedSubrectWidth", c"DLSSG.OutputInterpolatedSubrectHeight"], picture),
+        ([c"DLSSG.OutputRealSubrectBaseX", c"DLSSG.OutputRealSubrectBaseY"], [c"DLSSG.OutputRealSubrectWidth", c"DLSSG.OutputRealSubrectHeight"], [0, 0]),
     ] {
         map.set_u32(base[0], 0);
         map.set_u32(base[1], 0);
@@ -1406,7 +1436,27 @@ fn evaluate(list: &ID3D12GraphicsCommandList, e: &Evaluation, index: u32) -> u32
     }
     // SAFETY: an open list of ours, a live feature and its map; the
     // matrices the map points to live until the call returns.
-    unsafe { (ngx.evaluate)(list.as_raw(), e.feature.handle as *const c_void, map.params, std::ptr::null()) }
+    let result = unsafe { (ngx.evaluate)(list.as_raw(), e.feature.handle as *const c_void, map.params, std::ptr::null()) };
+    if !succeeded(result) {
+        static SAID: AtomicBool = AtomicBool::new(false);
+        if !SAID.swap(true, Relaxed) {
+            let depth_key = inputs.copies.made_for[0];
+            let vectors_key = inputs.copies.made_for[1];
+            tracing::warn!(
+                result = format_args!("{result:#x}"),
+                picture = format_args!("{}x{} fmt {}", picture[0], picture[1], e.pictures.made_for.2),
+                depth = format_args!("{}x{} fmt {} sub {}x{}", depth_key.0, depth_key.1, depth_key.2, inputs.render[0], inputs.render[1]),
+                vectors = format_args!("{}x{} fmt {} sub {}x{}", vectors_key.0, vectors_key.1, vectors_key.2, inputs.vectors_size[0], inputs.vectors_size[1]),
+                hudless = e.hudless.is_some(),
+                frame_id = e.frame_id,
+                count = e.count,
+                index,
+                reset = e.reset,
+                "DLSS frame generation: NGX evaluate parameters on first failure"
+            );
+        }
+    }
+    result
 }
 
 /// A plane the title lays over its picture (a title texture's host copy)
@@ -1666,6 +1716,8 @@ pub(crate) fn present(
                 }
                 match &feature.of {
                     Of::Ngx(ngx) => {
+                        static NGX_FRAME_ID: AtomicU64 = AtomicU64::new(1);
+                        let frame_id = NGX_FRAME_ID.fetch_add(1, Relaxed);
                         let evaluation = Evaluation {
                             feature: ngx,
                             pictures: &pictures,
@@ -1675,7 +1727,8 @@ pub(crate) fn present(
                             earlier_to_clip: single(&earlier.clip_to_clip_of(&view)),
                             reset,
                             count: each,
-                            hudless: hudless.as_ref(),
+                            frame_id,
+                            hudless: hudless_fit(hudless.as_ref(), &pictures.kept),
                         };
                         for index in 1..=each {
                             let result = evaluate(list, &evaluation, index);
@@ -1690,12 +1743,10 @@ pub(crate) fn present(
                         // interface its configuration names, and moves all it is
                         // given: it is given that picture, and the interface is
                         // put back over its frame, unmoved ([`crate::mvfg::interface`]).
-                        let bare = hudless.as_ref().filter(|h| {
-                            context.library() == crate::ffx::Library::Ditto && crate::mvfg::interface_ready() && {
-                                let (a, b) = (h.GetDesc(), pictures.kept.GetDesc());
-                                (a.Width, a.Height, a.Format) == (b.Width, b.Height, b.Format)
-                            }
-                        });
+                        let bare = crate::mvfg::interface_ready()
+                            .then(|| hudless_fit(hudless.as_ref(), &pictures.kept))
+                            .flatten()
+                            .filter(|_| context.library() == crate::ffx::Library::Ditto);
                         let [right, up, forward, position] = view.axes();
                         let frame = crate::fsrfg::Frame {
                             swap_chain,
@@ -1733,12 +1784,9 @@ pub(crate) fn present(
                         // Its generation is given the picture without the
                         // interface too, and what differs is put back over
                         // its frames, unmoved ([`crate::mvfg::interface`]).
-                        let bare = hudless.as_ref().filter(|h| {
-                            crate::mvfg::interface_ready() && {
-                                let (a, b) = (h.GetDesc(), pictures.kept.GetDesc());
-                                (a.Width, a.Height, a.Format) == (b.Width, b.Height, b.Format)
-                            }
-                        });
+                        let bare = crate::mvfg::interface_ready()
+                            .then(|| hudless_fit(hudless.as_ref(), &pictures.kept))
+                            .flatten();
                         let frame = crate::mvfg::Frame {
                             depth: &inputs.copies.depth,
                             vectors: &inputs.copies.vectors,

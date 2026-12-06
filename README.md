@@ -8,16 +8,16 @@ Community bug-fix patches, 8 GB low-VRAM optimizations, and a standalone GPU lau
 ---
 
 > [!TIP]
-> **Latest Release — [`v1.3.0`](https://github.com/DelusionalWizard/DelusionFix/releases/tag/v1.3.0):** Ports DILIH 1.1 improvements on top of `v1.2.0` — adds **DLSS Ray Reconstruction (`dlss-rr`)** with G-buffer decode, **FidelityFX CAS** sharpener (`LARP_SHARPEN_MODE=cas`), **LumaSharpen / Vibrance / `LARP_NO_VIGNETTE`** post-FX, low-FPS XMA2 audio continuity (`Pro Audio` MMCSS + holdover), `cullfirst` & `LARP_WARM=used` / `LARP_COMPILE_ASYNC`, AMD conservative shader retries & wave/loop lowering, discrete-over-integrated adapter auto-selection & Pascal/older-GPU fallbacks, `dred-next-start` crash diagnostics, NVIDIA DXCache RAM trim, and hybrid P+E CPU thread pool sizing.
+> **Latest Release — [`v1.3.1`](https://github.com/DelusionalWizard/DelusionFix/releases/tag/v1.3.1):** Fixes `0xBAD00005` (`NVSDK_NGX_Result_FAIL_InvalidParameter`) on direct-NGX DLSS Frame Generation (`LARP_FG_BACKEND=ngx`) by populating required backbuffer/output/HUDLess subrects, `BackbufferFrameID`, depth separation defaults, and `hudless` format/size checks (plus `bin\streamline` NGX search fallback), on top of all `v1.3.0` DILIH 1.1 ports and `v1.2.0` fixes.
 
 ## Which Download Should I Use?
 
-Download prebuilt zips from **[Releases (`v1.3.0`)](https://github.com/DelusionalWizard/DelusionFix/releases/latest)** — **or** clone the repo and run `.\build.cmd` to build straight into `dist\` using [`template/`](template/) without downloading a release zip:
+Download prebuilt zips from **[Releases (`v1.3.1`)](https://github.com/DelusionalWizard/DelusionFix/releases/latest)** — **or** clone the repo and run `.\build.cmd` to build straight into `dist\` using [`template/`](template/) without downloading a release zip:
 
 | File | Best For | What It Includes |
 | :--- | :--- | :--- |
-| **`DelusionFix8GB.zip`** | **8 GB GPUs** (RTX 3060 Ti / 3070 / 4060, RX 6600 / 7600, etc.) | All `v1.3.0` fixes **plus** tighter low-VRAM budgets and faster memory cleanup (auto-activates under `10 GiB` GPU budget). Bundles `LarpGpuFixer.exe`. |
-| **`DelusionFix.zip`** | **10 GB+ GPUs** | All `v1.3.0` crash, shader/shadow/descriptor, audio, DLSS-RR/CAS/post-FX, pipeline/AMD/driver, FG/pacing, custom FPS, DualSense, and controller fixes. Bundles `LarpGpuFixer.exe`. |
+| **`DelusionFix8GB.zip`** | **8 GB GPUs** (RTX 3060 Ti / 3070 / 4060, RX 6600 / 7600, etc.) | All `v1.3.1` fixes **plus** tighter low-VRAM budgets and faster memory cleanup (auto-activates under `10 GiB` GPU budget). Bundles `LarpGpuFixer.exe`. |
+| **`DelusionFix.zip`** | **10 GB+ GPUs** | All `v1.3.1` crash, shader/shadow/descriptor, audio, DLSS-FG/DLSS-RR/CAS/post-FX, pipeline/AMD/driver, custom FPS, DualSense, and controller fixes. Bundles `LarpGpuFixer.exe`. |
 | **`LarpGpuFixer.exe`** | Quick standalone GPU / launch repair | Same tool bundled inside both zips. Diagnoses `-1073740791` / `0x887A0004`, forces Windows High-Performance GPU (fixes Intel iGPU crashes on laptops), verifies `bin\` files, and applies NVIDIA shader heap settings. |
 
 ---
@@ -139,9 +139,12 @@ The complete Rust source code for both `larp-src/` and `larp-gpu-fixer/` is incl
 
 ---
 
-## Summary of Fixes Included (v1.3.0)
+## Summary of Fixes Included (v1.3.1)
 
-### New in v1.3.0 (Ported from DILIH 1.1)
+### New in v1.3.1 (Direct-NGX DLSS Frame Generation Fix)
+- **Fix `LARP_FG_BACKEND=ngx` `0xBAD00005` (`InvalidParameter`) Evaluation Failure ([dlssfg.rs](larp-src/crates/larp-gpu/src/dlssfg.rs), [dlss.rs](larp-src/crates/larp-gpu/src/dlss.rs)):** Added required `DLSSG.InputBackbufferSubrect*`, `DLSSG.OutputInterpolatedSubrect*`, `DLSSG.HUDLessSubrect*`, `DLSSG.UISubrect*`, `DLSSG.UIAlphaSubrect*`, `DLSSG.BidirectionalDistortionField*`, `DLSSG.OutputRealSubrect*`, `DLSSG.BackbufferFrameID` (`u64`), `DLSSG.AutomodeOverrideReset`, `DLSSG.MvecInvalidValue`, `DLSSG.MinRelativeLinearDepthObjectSeparation` (`40.0`), and `DLSSG.Width` / `DLSSG.Height` in `make_ngx` / `evaluate`, validated `HUDLess` size/format against the kept picture before tagging, and added `bin\streamline` as a secondary NGX model search path so `nvngx_dlssg.dll` downloaded by `configure.cmd` is found automatically.
+
+### Included from v1.3.0 (Ported from DILIH 1.1)
 - **DLSS Ray Reconstruction & Visual Post-FX:** Added `dlss-rr` upscaler option (`F10` / `LARP_UPSCALER=dlss-rr`, `LARP_DLSS_RR_PRESET`, G-buffer guide decode & camera matrices with seamless fallback to Super Resolution), AMD **FidelityFX CAS** sharpener (`LARP_SHARPEN_MODE=cas`) alongside NIS, **LumaSharpen** (`LARP_LUMASHARPEN`) & **Vibrance** (`LARP_VIBRANCE`), **`LARP_NO_VIGNETTE=1`**, and opt-in **`LARP_RT_FAST_TRACE`**.
 - **Low-FPS Audio Continuity & XMA2 Polish:** Preserved DelusionFix's `PR #722` `VXO2` overlap carry while adding MMCSS `"Pro Audio"` + `THREAD_PRIORITY_TIME_CRITICAL` (`LARP_AUDIO_PRIORITY`), configurable `60 ms` lookahead buffer (`LARP_AUDIO_BUFFER_MS`), `50 ms` starvation holdover (`LARP_XMA_HOLD_MS`), and immediate starvation refills (`LARP_XMA_REFILL`).
 - **Pipeline Warmup, Culling & Driver/AMD Stability:** Added `cullfirst` (`LARP_CULL_FIRST`), `LARP_WARM=used|all|off` (`used` shaders index + SDK-versioned blob scope), `LARP_COMPILE_ASYNC`, `LARP_FILLED_LEVELS` placed-texture mip readiness, conservative `retry_conservative` shader retries & AMD Windows lowering (`LARP_BVH_FENCES`, `LARP_JOIN_EDGES`, `LARP_LOOP_EXIT`, `LARP_MAD64_CARRY_DWORDS`, `unpinned_on` wave pins), `indirect` draw guard/bounds (keeping 4-way split), and `past_by_element` 4 GiB view guard.

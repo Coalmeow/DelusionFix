@@ -392,6 +392,7 @@ pub(crate) struct Params {
 /// is found at start ([`probe`]).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Layout {
+    set_u64: usize,
     set_u32: usize,
     set_i32: usize,
     set_f32: usize,
@@ -405,6 +406,7 @@ pub(crate) struct Layout {
 
 const LAYOUTS: [Layout; 2] = [
     Layout {
+        set_u64: 7,
         set_u32: 4,
         set_i32: 3,
         set_f32: 6,
@@ -416,6 +418,7 @@ const LAYOUTS: [Layout; 2] = [
         name: "overloads in reverse order",
     },
     Layout {
+        set_u64: 0,
         set_u32: 3,
         set_i32: 4,
         set_f32: 1,
@@ -440,6 +443,14 @@ impl Map {
         // SAFETY: a live map from the core; its table has 17 entries and
         // every index here is below that.
         unsafe { (*self.params).vtable.add(index).read() }
+    }
+
+    pub(crate) fn set_u64(&self, name: &std::ffi::CStr, value: u64) {
+        // SAFETY: as `set_u32`.
+        let f: unsafe extern "C" fn(*mut Params, *const u8, u64) =
+            unsafe { std::mem::transmute(self.slot(self.layout.set_u64)) };
+        // SAFETY: as `set_u32`.
+        unsafe { f(self.params, name.as_ptr().cast(), value) };
     }
 
     pub(crate) fn set_u32(&self, name: &std::ffi::CStr, value: u32) {
@@ -723,11 +734,20 @@ pub fn prepare() -> Result<String, String> {
             std::mem::transmute::<usize, ReleaseFeature>(release),
         )
     };
-    // The model's folder, searched after the program's own.
+    // The model's folder, searched after the program's own (plus Streamline's
+    // folder if present, where configure.cmd downloads nvngx_dlssg.dll).
     let model = std::env::var("LARP_DLSS_PATH").ok().filter(|p| !p.trim().is_empty());
+    let streamline_dir = crate::slfg::dir()
+        .map(|p| p.to_string_lossy().into_owned())
+        .filter(|p| model.as_deref() != Some(p.as_str()));
     // Kept for the run: NGX may look in the folder after init returns.
     let paths: &'static [*const u16] = Box::leak(
-        model.as_deref().map(|p| Box::leak(wide(p).into_boxed_slice()).as_ptr()).into_iter().collect(),
+        model
+            .as_deref()
+            .into_iter()
+            .chain(streamline_dir.as_deref())
+            .map(|p| Box::leak(wide(p).into_boxed_slice()).as_ptr())
+            .collect(),
     );
     let log = std::env::var_os("LARP_DLSS_LOG").is_some_and(|v| v == "1");
     let info: &'static CommonInfo = Box::leak(Box::new(CommonInfo {
@@ -1736,8 +1756,8 @@ mod tests {
         // D3D11, D3D12, void*: the pointer's slot is the last in declared
         // order and the first in reverse.
         let [reverse, declared] = LAYOUTS;
-        assert_eq!((reverse.set_pointer, reverse.set_d3d12, reverse.set_i32), (0, 1, 3));
-        assert_eq!((declared.set_pointer, declared.set_d3d12, declared.set_i32), (7, 6, 4));
+        assert_eq!((reverse.set_u64, reverse.set_pointer, reverse.set_d3d12, reverse.set_i32), (7, 0, 1, 3));
+        assert_eq!((declared.set_u64, declared.set_pointer, declared.set_d3d12, declared.set_i32), (0, 7, 6, 4));
     }
 
     #[test]
