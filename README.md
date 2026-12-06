@@ -136,7 +136,7 @@ The complete Rust source code for both `larp-src/` and `larp-gpu-fixer/` is incl
 
 ## Summary of Fixes Included
 
-- **1440p Crash & Settings:** Added DCC metadata headroom to `backbuffer_budget_for` (`2560x1440` -> `0x0600_0000`), allowed `at_launch` `settings.ini` values like `resolution` to apply on startup, ensured save parent directories exist, and deferred `RUN_OUTPUT` latching in `ui_layout` until non-zero dimensions arrive.
+- **1440p Crash & Settings:** Sized `backbuffer_budget_for` using exact 64 KiB tile footprints (`2560x1440` -> `0x05E0_0000`, keeping leftover block capacity under the `2 MiB` breakpoint check), allowed `at_launch` `settings.ini` values like `resolution` to apply on startup, ensured save parent directories exist, and deferred `RUN_OUTPUT` latching in `ui_layout` until non-zero dimensions arrive.
 - **Pipeline Stalls & Panic Hangs:** Switched `quad_pipeline()` to non-blocking `make::ready_async()`, caught `p.make()` panics in `run_make` so `WAITING`/`DONE` states settle cleanly, added `LARP_PIPELINE_WORKERS`, and capped AMD (`0x1002`) concurrent PSO workers (`2`–`6`).
 - **Memory & GPU Window Stability:** Freed cold descriptor `Built` buffers after 16 idle resets (`draw.rs`) and clamped `shadow::loose` windows against adjacent taken/owned GPU ranges (`regions.rs` / `shadow.rs`).
 - **Audio, Frame Gen & Input:** Added `512`-frame convolution + dry gain pass-through (`dsp.rs`), paced `dlssfg::present()` when `catch_up()` presents a late kept frame, and fixed `F10` menu controller lockout caused by analog stick drift (`gameinput.rs` / `menu.rs`).

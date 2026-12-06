@@ -247,12 +247,9 @@ fn backbuffer_budget_for(w: u32, h: u32) -> Option<u32> {
     if (w, h) == (3840, 2160) || w == 0 || h == 0 {
         return None;
     }
-    // Include per-surface DCC metadata (1/256 aligned to 64 KiB) so odd sizes like 2560x1440 do not
-    // underflow the title's fixed back-buffer heap budget and hit a capacity breakpoint.
-    let surface = |w: u32, h: u32| {
-        let color = u64::from(w.div_ceil(128)) * u64::from(h.div_ceil(128)) * 0x10000;
-        color + (color / 256).next_multiple_of(0x1_0000)
-    };
+    // Use exact 64 KiB RGBA8 tile footprints (matching resource::footprint) so the leftover
+    // capacity in tex_backbuffers_create_q stays strictly below the 2 MiB breakpoint threshold.
+    let surface = |w: u32, h: u32| u64::from(w.div_ceil(128)) * u64::from(h.div_ceil(128)) * 0x10000;
     u32::try_from((2 * surface(3840, 2160) + 2 * surface(w, h)).next_multiple_of(0x20_0000)).ok()
 }
 
@@ -2293,9 +2290,11 @@ mod tests {
     use super::backbuffer_budget_for;
 
     #[test]
-    fn backbuffer_budget_accounts_for_dcc_metadata() {
+    fn backbuffer_budget_stays_within_2mib_margin() {
         assert_eq!(backbuffer_budget_for(3840, 2160), None);
         assert_eq!(backbuffer_budget_for(1920, 1080), Some(0x0520_0000));
-        assert_eq!(backbuffer_budget_for(2560, 1440), Some(0x0600_0000));
+        assert_eq!(backbuffer_budget_for(2560, 1440), Some(0x05E0_0000));
+        assert_eq!(backbuffer_budget_for(1664, 936), Some(0x04E0_0000));
+        assert_eq!(backbuffer_budget_for(1280, 720), Some(0x0480_0000));
     }
 }
