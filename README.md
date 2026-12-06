@@ -86,7 +86,7 @@ Double-click **`LarpGpuFixer.exe`** inside your extracted `DelusionFix` folder (
 
 ```ini
 game_dir = D:\Path\To\Game
-frame_rate = 30        ; 30, 40, or 60 (overrides F10 cap)
+frame_rate = 60        ; 30, 40, 60, custom integer (1-1000), or uncapped (overrides F10 cap)
 resolution = default   ; default, 3840x2160, 2560x1440, 1920x1080, 1664x936, 1280x720
 stream_budget = default; default, or lower MB (e.g. 2000-3000) to reduce VRAM pressure
 licenses = none        ; none, all, ultimate, vcp
@@ -136,9 +136,16 @@ The complete Rust source code for both `larp-src/` and `larp-gpu-fixer/` is incl
 
 ---
 
-## Summary of Fixes Included (v1.1.0 Merged Build)
+## Summary of Fixes Included (v1.2.0)
 
-### Upstream Community Enhanced Fork (`larp-main`) Merged
+### New in v1.2.0 (DelusionFix + Upstream Community Fixes)
+- **Custom / Uncapped FPS (#5):** Added `90`, `120`, `144`, `240`, and `uncapped` presets to `F10` (`larp-game/src/settings.rs`) and enabled any custom integer cap `1..=1000` or `uncapped`/`unlimited`/`0` in `options.ini` & `LARP_FRAME_RATE`.
+- **In-Repo Launcher Templates & Build Stager (#4):** Added non-binary runtime wrappers in `template/` (`configure.cmd`, `series-s.cmd`, `series-x.cmd`, `options.ini`, `bindings.ini`, `bin/*.ps1`) and root `build.ps1` so anyone can build from source straight into a runnable `dist\` folder without downloading a separate `release.zip`.
+- **Audio & Range Allocator Stability:** Fixed host-side XMA2 overlap carry so small overlap buffers no longer drop voice/TV/phone audio seams ([PR #722](https://github.com/gamingwithhomie/larp/pull/722)), and serialized the title's 16-bit range-allocator `slot_ensure` with `-1` link guard to prevent long-session freezes and wild writes ([PR #709](https://github.com/gamingwithhomie/larp/pull/709)).
+- **Shader & Descriptor Fixes (#597 / #704 / NVIDIA Shadows / Water / Indirect Tiles):** Fixed `v_interp_p2_f16` `omod`/`clamp`/`opsel` high-half writes (`lower.rs`) for blocky smoke/fire/blood, matched null SRV/UAV descriptor types & component classes (`descriptor/host.rs`) to fix GBV `RawBuffer`/`TypedBuffer`/`FLOAT`-vs-`UINT` mismatches on AMD, coalesced concurrent shader cache misses ([PR #687](https://github.com/gamingwithhomie/larp/pull/687)), split >1440p indirect dispatches into 4 parts ([PR #716](https://github.com/gamingwithhomie/larp/pull/716)), applied exact wave32 tiled shadows & tile-flag sync ([PR #432](https://github.com/gamingwithhomie/larp/pull/432), [PR #710](https://github.com/gamingwithhomie/larp/pull/710)), wave32 water tile-list allocation ([PR #714](https://github.com/gamingwithhomie/larp/pull/714)), and FG MVFG/cinematic-bar fixes ([PR #719](https://github.com/gamingwithhomie/larp/pull/719)).
+- **AMD Compiler Guard, Low-Room Protection & DualSense PS5 Effects:** Added worker compiler-crash catch & `warm-bad.txt` quarantine ([PR #669](https://github.com/gamingwithhomie/larp/pull/669)), <4 GiB low-address room reservation for large AMD `DxcCache` ([PR #713](https://github.com/gamingwithhomie/larp/pull/713)), full PS5 DualSense adaptive trigger/R2 notch/rumble/lightbar/haptics support ([PR #708](https://github.com/gamingwithhomie/larp/pull/708), [PR #698](https://github.com/gamingwithhomie/larp/pull/698)), `LARP_D3D12_DEBUG=0` fix ([PR #701](https://github.com/gamingwithhomie/larp/pull/701)), and admin elevation hint for `nv-profile` `-137` ([PR #695](https://github.com/gamingwithhomie/larp/pull/695)).
+
+### Upstream Community Enhanced Fork (`larp-main`) Merged (v1.1.0 Base)
 - **Audio & Voice:** Phone-call/voice fix (`xapu.dll` / `acphal.dll` `DECODE_CONVERT_OPUS`, `CONVERT_PCM`, XMA2 overlap carry) and `chad.dll` partitioned FFT convolution reverb.
 - **Display, Resolutions & HDR:** Ultrawide/custom output UI pool scaling (`1440p` = `0x05E0_0000`, `3440x1440`, etc.), native `HDR10`, `LARP_DISPLAY_MODE` / `LARP_DISPLAY_REFRESH`, and live `F10` Exposure slider.
 - **Shaders, Drivers & Diagnostics:** `nv-profile --mb 1024|2048` + `advisor.rs` startup checks, `ziplogs` sanitized bundler, AMD `amdxc64` / `size_view_handle` / `cad3ecfdcdcf2a7d` fixes, `heap-2097152` shader variants, `DirectStorage`/`preload` tuning, and wave64 stall-guard retry.
@@ -158,6 +165,16 @@ The complete Rust source code for both `larp-src/` and `larp-gpu-fixer/` is incl
 
 Requirements: Windows 10/11 x64, Rust (`1.98.1`, see `larp-src/rust-toolchain.toml`), a C++17 compiler (MSVC), and `dxc` (via `DXC`, Windows SDK, or `PATH`).
 
+```powershell
+# One-step build & stage into .\dist (includes wrappers + compiled replacement shaders, no release.zip needed):
+.\build.cmd
+
+# Then configure and launch from .\dist:
+.\dist\configure.cmd
+.\dist\series-x.cmd   # or .\dist\series-s.cmd
+```
+
+Or build the Rust binaries manually:
 ```powershell
 # Build patched larp
 cd larp-src

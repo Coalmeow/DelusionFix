@@ -29,8 +29,12 @@ Set these in `Larp\bin\launch.ps1` (or in your shell before running `larp.exe ru
 | `LARP_VEHICLE_AUTO_CENTER` | `0`, `1` | `1` | Set `0` to keep the vehicle camera where you left it (no auto-center; build 1.0.2.1). Also `vehicle_auto_center` in `controls.ini`. |
 | `LARP_KEYBOARD_DRIVING` | `0`, `1` | `0` | Set `1` for keyboard driving: at the wheel W / S are gas / brake, Shift / Ctrl lean, right / left mouse buttons are LB / RB (build 1.0.2.1). Also `keyboard_driving` in `controls.ini`. |
 | `LARP_PROMPTS` | `auto`, `playstation`, `keys`, `xbox` | `auto` | In-game button icon style, chosen once at start. `auto` = key caps with `LARP_CONTROLS=mnk` or when no controller is connected, PlayStation symbols if a DualSense/DS4 is connected, otherwise Xbox; `keys` = PC keyboard key caps. |
-| `LARP_DS_TRIGGERS` | `0`, `1` | `0` (`1` in `launch.ps1`) | Enables DualSense adaptive triggers over USB & Bluetooth. |
-| `LARP_DS_TRIGGER_RUMBLE` | `0`, `1` | `0` | Mirrors controller rumble onto DualSense triggers. |
+| `LARP_DS_TRIGGERS` | `0`, `1`, `2`, `3` | on when a PlayStation pad is connected | The title's PS5 effects on a DualSense over USB & Bluetooth: adaptive triggers (L2/R2), light bar colours, the R2 vehicle notch and the PS5 rumble curve. `0` turns them off; `2` = fixed strong resistance on both triggers (a test that the pad takes trigger reports); `3` = the PS5 build's brake / rifle presets. |
+| `LARP_DS_HAPTICS` | `0`, `1` | on when a PlayStation pad is connected | The PS5 build's haptic sounds on the DualSense's actuators. Needs the pad on **USB** (it plays on the pad's 4-channel USB audio device); `0` turns it off. |
+| `LARP_HAPTICS_GAIN_DB` | dB (e.g. `8`, `14`) | `8` | Haptics gain. |
+| `LARP_HAPTICS_LOG` / `LARP_PAD_EFFECTS_LOG` | `1` | off | Log the haptics group's levels / the R2 vehicle notch, for bug reports. |
+| `LARP_DS_TRIGGER_RUMBLE` | `wall` | vibration | How Xbox-style trigger rumble levels are played on a DualSense: a rigid wall instead of a trigger vibration. |
+| `LARP_DUALSENSE` | `0`, `1` | auto | `0` reads no PlayStation pad over HID (SDL reads it instead, without the PS5 effects). With a PlayStation pad connected at start, pads otherwise come from XInput and HID rather than SDL. |
 | `LARP_DS_LIGHTBAR` | `RRGGBB` hex or `off` | blue | Custom DualSense LED lightbar color (e.g. `FF0080`) or `off`. |
 
 ### Display, HDR, Upscaling & Frame Generation
@@ -70,7 +74,9 @@ Set these in `Larp\bin\launch.ps1` (or in your shell before running `larp.exe ru
 | `LARP_TRAINER` | `0`, `1` | `0` | Maps Z-ROX shared controller-hold page at `0x5A52_4F58_0000`. |
 | `LARP_AMD_GLASS_PREPASS` | `0`, `1` | `0` | Keeps breakable-glass shader `cad3ecfdcdcf2a7d` on AMD GPUs when `1` (skipped by default on AMD to prevent `amdxc64` crash). |
 | `LARP_LEAVE_OUT` | `<hash1>,<hash2>` | unset | Comma-separated 16-hex-char shader hashes whose pipelines should be skipped. |
-| `LARP_PRELOAD_THREADS` | `low`, `medium`, `high`, `max`, `<1..32>` | `high` (75%) | Worker thread count for background shader/pipeline compilation. |
+| `LARP_PRELOAD_THREADS` | `low`, `medium`, `high`, `max`, `<1..32>` | `high` (75%; capped at 6 on AMD) | Worker thread count for background shader/pipeline compilation. |
+| `LARP_COMPILER_GUARD` | `0` | on | A crash of the driver's shader compiler on a pipeline worker (an access of the first pages, `amdxc64.dll`, #208) is caught: the worker is replaced, the pipeline is left out and listed in `warm-bad.txt` beside the pipeline blobs, and the next runs pass over it until the translator, the build or the driver changes. |
+| `LARP_WARM_BAD` | `0` | on | `0` leaves `warm-bad.txt` unread: pipelines the driver's compiler crashed on are tried again. |
 | `LARP_PRELOAD` | `0`, `1` | `0` | Pipeline preload run: makes the pipelines earlier runs listed, saves the list and blobs, then exits before any input, so the next start's menu hold is short. `LARP_PRELOAD_FLUSH_S` (default `10`) is the wait for the blob writer before exiting. |
 | `LARP_WORKER_STACK_MB` | `0`, `<1..1024>` | `64` under Wine, Rust default elsewhere | Stack size of the pipeline worker threads. Under Wine, vkd3d-proton's DXIL to SPIR-V translation can recurse past the 2 MiB default. Reserved, not committed. `0` = Rust default (2 MiB). |
 | `LARP_GUARD_HOT` | `<ms>`, `0` | `20` under Wine, `0` elsewhere | A guarded memory block the title writes again within this time of its guarding stays unguarded that long and is re-copied at each refresh instead. Fewer write faults and protection changes, which are far more costly under Wine. `0` = off. |

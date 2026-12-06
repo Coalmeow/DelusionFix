@@ -207,12 +207,17 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             .parse::<f64>()
             .ok()
             .filter(|v| (0.33..=1.0).contains(v)),
-        Target::Field { .. } => text
-            .trim()
-            .parse::<u32>()
-            .ok()
-            .filter(|r| (1..=1000).contains(r))
-            .map(f64::from),
+        Target::Field { .. } => {
+            if s.env == Some("LARP_FRAME_RATE") {
+                parse_frame_rate_value(&text)
+            } else {
+                text.trim()
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|r| (1..=1000).contains(r))
+                    .map(f64::from)
+            }
+        }
         // One of the option's own values, by its text, or its number; off
         // also leaves the title's upscaler unhooked
         // (`larp_gpu::dlss::wanted`).
@@ -925,9 +930,43 @@ pub unsafe fn asking(manager: usize) {
     drop(copy);
 }
 
+/// Parses a frame-rate cap value from `LARP_FRAME_RATE` (`1..=1000`, or
+/// `uncapped` / `unlimited` / `0` mapped to `1000`).
+fn parse_frame_rate_value(raw: &str) -> Option<f64> {
+    let t = raw.trim();
+    if t.eq_ignore_ascii_case("uncapped")
+        || t.eq_ignore_ascii_case("unlimited")
+        || t == "0"
+    {
+        return Some(1000.0);
+    }
+    t.parse::<u32>()
+        .ok()
+        .filter(|r| (1..=1000).contains(r))
+        .map(f64::from)
+}
+
 /// The calling thread, for the log.
 fn thread() -> String {
     // SAFETY: a plain query.
     let id = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() };
     format!("thread {id}")
+}
+
+#[cfg(test)]
+mod frame_rate_tests {
+    use super::parse_frame_rate_value;
+
+    #[test]
+    fn frame_rate_parser_accepts_custom_caps_and_uncapped() {
+        assert_eq!(parse_frame_rate_value("30"), Some(30.0));
+        assert_eq!(parse_frame_rate_value("75"), Some(75.0));
+        assert_eq!(parse_frame_rate_value("144"), Some(144.0));
+        assert_eq!(parse_frame_rate_value("1000"), Some(1000.0));
+        assert_eq!(parse_frame_rate_value("uncapped"), Some(1000.0));
+        assert_eq!(parse_frame_rate_value(" unlimited "), Some(1000.0));
+        assert_eq!(parse_frame_rate_value("0"), Some(1000.0));
+        assert_eq!(parse_frame_rate_value("1001"), None);
+        assert_eq!(parse_frame_rate_value("abc"), None);
+    }
 }
