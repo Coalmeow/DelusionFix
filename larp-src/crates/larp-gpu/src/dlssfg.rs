@@ -895,6 +895,42 @@ fn take_due(waiting: &mut VecDeque<(Instant, Shown)>, now: Instant) -> Option<(S
     None
 }
 
+/// At 4×, shifting all three pending deadlines can consume the entire gap
+/// before the next render. Fit them between the first generated frame and the
+/// original title-frame deadline instead.
+fn anchor_deadlines(waiting: &mut VecDeque<(Instant, Shown)>, start: Instant, shift: Duration) {
+    if waiting.len() == 3 {
+        let first = start + shift;
+        let last = waiting.back().unwrap().0;
+        let span = last - first;
+        for (i, (at, _)) in waiting.iter_mut().enumerate() {
+            *at = first + span * (i as u32 + 1) / 3;
+        }
+    } else {
+        for (at, _) in waiting {
+            *at += shift;
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn four_x_anchor_preserves_the_title_deadline() {
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    let mut pending = VecDeque::from([
+        (at(8), Shown::Generated(1)),
+        (at(16), Shown::Generated(2)),
+        (at(24), Shown::Kept),
+    ]);
+    anchor_deadlines(&mut pending, start, Duration::from_millis(6));
+    assert_eq!(pending.iter().map(|(at, _)| *at).collect::<Vec<_>>(), [at(12), at(18), at(24)]);
+
+    let mut two_x = VecDeque::from([(at(16), Shown::Kept)]);
+    anchor_deadlines(&mut two_x, start, Duration::from_millis(6));
+    assert_eq!(two_x.front().unwrap().0, at(22));
+}
+
 #[cfg(test)]
 #[test]
 fn late_pacer_skips_only_superseded_generated_pictures() {
@@ -1592,7 +1628,7 @@ pub(crate) fn present(
         p.step = now.duration_since(last);
         // Half the last step and half the one before: one long frame does
         // not double the next frame's steps.
-        let step = p.step.clamp(Duration::from_millis(4), Duration::from_millis(100));
+        let step = clamp_step(p.step);
         p.interval = (p.interval + step) / 2;
     }
     let inputs = held(&SUBMITTED).take();
@@ -1659,7 +1695,35 @@ pub(crate) fn present(
     };
     let reset = p.anew || inputs.reset || p.earlier.is_none();
     let earlier = p.earlier.unwrap_or(view);
-    let mut feature = p.feature.clone().filter(|f| f.made_for == wanted);
+    // FSR, DittoSR, and MVFG treat `render` as `max_render`, so dynamic-res
+    // steps below the created ceiling reuse the existing context without
+    // destroying and recreating it.
+    let feature_fits = |f: &Feature| match wanted.generator {
+        Generator::Dlss => f.made_for == wanted,
+        Generator::Fsr | Generator::Ditto | Generator::Mvfg => {
+            f.made_for.generator == wanted.generator
+                && f.made_for.picture == wanted.picture
+                && f.made_for.flags == wanted.flags
+                && wanted.render[0] <= f.made_for.render[0]
+                && wanted.render[1] <= f.made_for.render[1]
+        }
+    };
+    let mut feature = p.feature.clone().filter(|f| feature_fits(f));
+    if feature.is_none() && p.feature.is_some() {
+        // Reclaim completed retiring work and drop the replaced FG context
+        // before allocating its replacement so old and new contexts do not
+        // overlap in VRAM.
+        // SAFETY: our fence.
+        let finished = unsafe { p.fence.GetCompletedValue() };
+        p.retiring.retain(|(value, _)| *value > finished);
+        if let Some(old) = p.feature.take() {
+            if Arc::strong_count(&old) == 1 {
+                drop(old);
+            } else {
+                p.retire(Box::new(old));
+            }
+        }
+    }
     let mut made = None;
     // Why the generation failed, if it did.
     let mut failure: Option<String> = None;
@@ -1693,26 +1757,36 @@ pub(crate) fn present(
                 list.ResourceBarrier(&[transition(ours, D3D12_RESOURCE_STATE_COPY_DEST, OVER_REST)]);
             }
             crate::barriers::record_textures(list, &unread);
-            list.ResourceBarrier(&[transition(
-                &pictures.kept,
-                D3D12_RESOURCE_STATE_COPY_DEST,
-                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-            )]);
             if let Some(feature) = &feature {
-                let to_write: Vec<_> = pictures
-                    .generated
-                    .iter()
-                    .map(|g| transition(g, PICTURE_REST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS))
-                    .collect();
-                list.ResourceBarrier(&to_write);
+                use windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_BARRIER;
+                // Batch `kept`, generated outputs, and optional `hudless`
+                // transitions into one stack-allocated `ResourceBarrier` call.
+                let mut pre_barriers = [const { std::mem::MaybeUninit::<D3D12_RESOURCE_BARRIER>::uninit() }; MOST_GENERATED as usize + 2];
+                let mut pre_len = 0usize;
+                pre_barriers[pre_len].write(transition(
+                    &pictures.kept,
+                    D3D12_RESOURCE_STATE_COPY_DEST,
+                    D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                ));
+                pre_len += 1;
+                for g in &pictures.generated {
+                    pre_barriers[pre_len].write(transition(g, PICTURE_REST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS));
+                    pre_len += 1;
+                }
                 // The colour without the interface, read by the evaluation
                 // (ours, a copy's destination at rest).
                 if let Some(hudless) = &hudless {
-                    list.ResourceBarrier(&[transition(
+                    pre_barriers[pre_len].write(transition(
                         hudless,
                         D3D12_RESOURCE_STATE_COPY_DEST,
                         D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-                    )]);
+                    ));
+                    pre_len += 1;
+                }
+                let pre_slice = std::slice::from_raw_parts(pre_barriers.as_ptr().cast::<D3D12_RESOURCE_BARRIER>(), pre_len);
+                list.ResourceBarrier(pre_slice);
+                for b in &mut pre_barriers[..pre_len] {
+                    b.assume_init_drop();
                 }
                 match &feature.of {
                     Of::Ngx(ngx) => {
@@ -1833,21 +1907,39 @@ pub(crate) fn present(
                 } else {
                     D3D12_RESOURCE_STATE_RENDER_TARGET
                 };
-                let to_show: Vec<_> = pictures
-                    .generated
-                    .iter()
-                    .map(|g| transition(g, generated_from, PICTURE_REST))
-                    .collect();
-                list.ResourceBarrier(&to_show);
+                let mut post_barriers = [const { std::mem::MaybeUninit::<D3D12_RESOURCE_BARRIER>::uninit() }; MOST_GENERATED as usize + 2];
+                let mut post_len = 0usize;
+                for g in &pictures.generated {
+                    post_barriers[post_len].write(transition(g, generated_from, PICTURE_REST));
+                    post_len += 1;
+                }
                 if let Some(hudless) = &hudless {
-                    list.ResourceBarrier(&[transition(
+                    post_barriers[post_len].write(transition(
                         hudless,
                         D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
                         D3D12_RESOURCE_STATE_COPY_DEST,
-                    )]);
+                    ));
+                    post_len += 1;
                 }
+                post_barriers[post_len].write(transition(
+                    &pictures.kept,
+                    D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                    PICTURE_REST,
+                ));
+                post_len += 1;
+                let post_slice =
+                    std::slice::from_raw_parts(post_barriers.as_ptr().cast::<D3D12_RESOURCE_BARRIER>(), post_len);
+                list.ResourceBarrier(post_slice);
+                for b in &mut post_barriers[..post_len] {
+                    b.assume_init_drop();
+                }
+            } else {
+                list.ResourceBarrier(&[transition(
+                    &pictures.kept,
+                    D3D12_RESOURCE_STATE_COPY_DEST,
+                    PICTURE_REST,
+                )]);
             }
-            list.ResourceBarrier(&[transition(&pictures.kept, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, PICTURE_REST)]);
         }
     });
     // What the list names, until it has run.
@@ -1938,6 +2030,23 @@ fn pace_from_made() -> bool {
     *ON.get_or_init(|| std::env::var("LARP_FG_PACE_MADE").map_or(true, |v| v.trim() != "0"))
 }
 
+/// Clamps a measured title frame step before smoothing into `Presenting::interval`.
+fn clamp_step(step: Duration) -> Duration {
+    step.clamp(Duration::from_millis(4), Duration::from_millis(160))
+}
+
+/// Maximum fence-wait / schedule-shift budget for `pacer()`'s anchor.
+///
+/// `present()` queues `Shown::Kept` at `interval * each / (each + 1)` after the
+/// title's present, and `pacer()` adds the anchor shift to every waiting entry.
+/// Capping the shift at `interval / (each + 1)` minus a small margin keeps
+/// `Kept` strictly ahead of the next title present at 2x, 3x, and 4x.
+fn anchor_wait_cap(interval: Duration, each: u32) -> Duration {
+    let slot = interval / (each.max(1) + 1);
+    let margin = Duration::from_millis(1).min(slot / 4);
+    slot.saturating_sub(margin)
+}
+
 /// The thread that shows the pictures that wait, each at its time.
 fn pacer() {
     crate::host::frame_thread();
@@ -1947,22 +2056,21 @@ fn pacer() {
         // The first generated picture not yet made: once the card has made
         // it, the pictures that wait move by the time that took, so that
         // each follows the one before by a whole step. Looked at every half
-        // millisecond; at most a quarter of the title's frame time is
-        // waited for or added, so the title's own picture stays ahead of
-        // its next present.
+        // millisecond; waited for and shifted by at most `anchor_wait_cap`
+        // (`interval / (each + 1) - margin`), so the title's own picture
+        // (`Kept`, queued at `interval * each / (each + 1)`) always stays
+        // strictly ahead of its next present across 2x, 3x, and 4x.
         if let Some(p) = presenting.as_mut()
             && let Some((value, since)) = p.anchor
         {
             // SAFETY: our fence.
             let made = unsafe { p.fence.GetCompletedValue() } >= value;
             let took = since.elapsed();
-            let most = p.interval / 4;
+            let each = (p.waiting.len() as u32).max(generated_each()).max(1);
+            let most = anchor_wait_cap(p.interval, each);
             if made || took >= most {
                 p.anchor = None;
-                let shift = took.min(most);
-                for (at, _) in p.waiting.iter_mut() {
-                    *at += shift;
-                }
+                anchor_deadlines(&mut p.waiting, since, took.min(most));
             } else {
                 presenting = WAITING
                     .wait_timeout(presenting, Duration::from_micros(500))
@@ -2187,5 +2295,46 @@ impl ForStreamline {
             motion_vectors_jittered: abi::boolean(self.vectors_jittered),
             min_relative_linear_depth_object_separation: 40.0,
         }
+    }
+}
+
+#[cfg(test)]
+mod pacing_tests {
+    use super::{Duration, anchor_wait_cap, clamp_step};
+
+    #[test]
+    fn clamp_step_bounds_low_fps_and_spikes() {
+        assert_eq!(clamp_step(Duration::from_millis(1)), Duration::from_millis(4));
+        assert_eq!(clamp_step(Duration::from_micros(33_333)), Duration::from_micros(33_333));
+        assert_eq!(clamp_step(Duration::from_micros(66_667)), Duration::from_micros(66_667));
+        assert_eq!(clamp_step(Duration::from_millis(120)), Duration::from_millis(120));
+        assert_eq!(clamp_step(Duration::from_millis(250)), Duration::from_millis(160));
+    }
+
+    #[test]
+    fn anchor_wait_cap_keeps_kept_before_next_present() {
+        // 15 FPS (~66.7 ms), 30 FPS (~33.3 ms), 60 FPS (~16.7 ms), and clamped 160 ms.
+        for interval in [
+            Duration::from_micros(16_667),
+            Duration::from_micros(33_333),
+            Duration::from_micros(66_667),
+            Duration::from_millis(160),
+        ] {
+            for each in 1..=3 {
+                let step = interval / (each + 1);
+                let cap = anchor_wait_cap(interval, each);
+                let kept_at = step * each + cap;
+                assert!(
+                    kept_at < interval,
+                    "each={each} interval={interval:?}: kept_at={kept_at:?} must stay < interval"
+                );
+                assert!(cap > Duration::ZERO, "each={each} interval={interval:?}: cap must be positive");
+            }
+        }
+        // Verify concrete 2x caps at 15 FPS and 30 FPS (slot - 1 ms margin).
+        assert_eq!(anchor_wait_cap(Duration::from_millis(66), 1), Duration::from_millis(32));
+        assert_eq!(anchor_wait_cap(Duration::from_millis(34), 1), Duration::from_millis(16));
+        // At 4x (each=3), cap stays below 1/4 interval so 4x never overflows the next present.
+        assert_eq!(anchor_wait_cap(Duration::from_millis(64), 3), Duration::from_millis(15));
     }
 }

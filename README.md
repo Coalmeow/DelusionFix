@@ -8,16 +8,16 @@ Community bug-fix patches, 8 GB low-VRAM optimizations, and a standalone GPU lau
 ---
 
 > [!TIP]
-> **Latest Release — [`v1.3.1`](https://github.com/DelusionalWizard/DelusionFix/releases/tag/v1.3.1):** Fixes `0xBAD00005` (`NVSDK_NGX_Result_FAIL_InvalidParameter`) on direct-NGX DLSS Frame Generation (`LARP_FG_BACKEND=ngx`) by populating required backbuffer/output/HUDLess subrects, `BackbufferFrameID`, depth separation defaults, and `hudless` format/size checks (plus `bin\streamline` NGX search fallback), on top of all `v1.3.0` DILIH 1.1 ports and `v1.2.0` fixes.
+> **Latest Release — [`v1.3.2`](https://github.com/DelusionalWizard/DelusionFix/releases/tag/v1.3.2):** Comprehensive stutter, hitch, and frame-pacing update! Ports upstream `larp` stutter & audio fixes (`PR #497`, `PR #615`, `PR #745`, `PR #763`, `PR #771`, `PR #803`, and `PR #849` OOM warmup recovery) — bounded descriptor spin waits, lock-free GPU fast-paths & `O(N²)` `poolheap` packing, 1-slot DLSS/FSR reset caches, batched sparse tile unmaps, 4×/low-FPS DLSS-FG pacer fixes, zero-alloc HLE Opus/XMA audio + MXCSR FTZ/DAZ denormal flushing (`LARP_DENORMALS`), `LARP_PIPELINE_DROP_GRACE_MS=2500` while driving, non-sticky warmup OOM backoff, and opt-in `LARP_SCOPED_COPY_BARRIER=1`.
 
 ## Which Download Should I Use?
 
-Download prebuilt zips from **[Releases (`v1.3.1`)](https://github.com/DelusionalWizard/DelusionFix/releases/latest)** — **or** clone the repo and run `.\build.cmd` to build straight into `dist\` using [`template/`](template/) without downloading a release zip:
+Download prebuilt zips from **[Releases (`v1.3.2`)](https://github.com/DelusionalWizard/DelusionFix/releases/latest)** — **or** clone the repo and run `.\build.cmd` to build straight into `dist\` using [`template/`](template/) without downloading a release zip:
 
 | File | Best For | What It Includes |
 | :--- | :--- | :--- |
-| **`DelusionFix8GB.zip`** | **8 GB GPUs** (RTX 3060 Ti / 3070 / 4060, RX 6600 / 7600, etc.) | All `v1.3.1` fixes **plus** tighter low-VRAM budgets and faster memory cleanup (auto-activates under `10 GiB` GPU budget). Bundles `LarpGpuFixer.exe`. |
-| **`DelusionFix.zip`** | **10 GB+ GPUs** | All `v1.3.1` crash, shader/shadow/descriptor, audio, DLSS-FG/DLSS-RR/CAS/post-FX, pipeline/AMD/driver, custom FPS, DualSense, and controller fixes. Bundles `LarpGpuFixer.exe`. |
+| **`DelusionFix8GB.zip`** | **8 GB GPUs** (RTX 3060 Ti / 3070 / 4060, RX 6600 / 7600, etc.) | All `v1.3.2` stutter/frame-pacing/bug fixes **plus** tighter low-VRAM budgets and faster memory cleanup (auto-activates under `10 GiB` GPU budget). Bundles `LarpGpuFixer.exe`. |
+| **`DelusionFix.zip`** | **10 GB+ GPUs** | All `v1.3.2` stutter, audio, crash, shader/shadow/descriptor, DLSS-FG/DLSS-RR/CAS/post-FX, pipeline/AMD/driver, custom FPS, DualSense, and controller fixes. Bundles `LarpGpuFixer.exe`. |
 | **`LarpGpuFixer.exe`** | Quick standalone GPU / launch repair | Same tool bundled inside both zips. Diagnoses `-1073740791` / `0x887A0004`, forces Windows High-Performance GPU (fixes Intel iGPU crashes on laptops), verifies `bin\` files, and applies NVIDIA shader heap settings. |
 
 ---
@@ -97,7 +97,9 @@ licenses = none        ; none, all, ultimate, vcp
 
 ### Optional Environment Variables (Advanced)
 - `LARP_PIPELINE_WORKERS` *(or `LARP_PRELOAD_THREADS`)* — Set `1`–`32` (or `low` / `medium` / `high` / `max`) before launching to override shader/PSO compiler worker threads (defaults to capped `2`–`6` on AMD GPUs).
-- `LARP_PIPELINE_WAIT_MS` — Per-frame wait budget in milliseconds for graphics pipeline compilation (e.g., `8`) to reduce mid-drive hitches.
+- `LARP_PIPELINE_WAIT_MS` — Per-frame wait budget in milliseconds for graphics pipeline compilation (e.g., `8`) to reduce mid-drive hitches (`LARP_PIPELINE_DROP_GRACE_MS` defaults to `2500` ms).
+- `LARP_DENORMALS` — Set `keep` to disable automatic MXCSR FTZ/DAZ denormal flushing on title/XMA threads (flushed by default to prevent 20–30 min CPU climbs & audio crackling).
+- `LARP_SCOPED_COPY_BARRIER` — Set `1` to opt into scoped global barriers on buffer-only copies without draining `RENDER_TARGET` / `DEPTH_STENCIL` work (`0` by default).
 - `LARP_LOW_VRAM` — Set `1` to force low-VRAM mode on larger GPUs or `0` to disable automatic `< 10 GiB` detection.
 - `LARP_CONTROLS` / `LARP_PROMPTS` / `LARP_DS_TRIGGERS` / `LARP_HDR` / `LARP_EXPOSURE` — See [`larp-src/docs/environment-variables.md`](larp-src/docs/environment-variables.md) for the full list.
 - `LARP_LOG` — Custom `tracing` filter (default logs to `logs\play.log`).
@@ -139,9 +141,16 @@ The complete Rust source code for both `larp-src/` and `larp-gpu-fixer/` is incl
 
 ---
 
-## Summary of Fixes Included (v1.3.1)
+## Summary of Fixes Included (v1.3.2)
 
-### New in v1.3.1 (Direct-NGX DLSS Frame Generation Fix)
+### New in v1.3.2 (Stutter, Micro-Freeze, Frame-Pacing & Audio Latency Fixes)
+- **Bounded Descriptor Spin-Waits ([PR #497](https://github.com/gamingwithhomie/larp/pull/497), `descriptor.rs`):** Caps `read_record` at `32` `spin_loop()` retries before yielding (`sleep(1 ms)`) when a stripe writer is preempted on a busy core.
+- **GPU Contention, Sparse Coalescing & Upscaler Reset Caches ([PR #615](https://github.com/gamingwithhomie/larp/pull/615)):** Batches idle sparse tile unmaps (`UNMAP_BATCH_US` / `IDLE_FLUSH_THRESHOLD`) and coalesces contiguous `UpdateTileMappings` runs (`coalesce_runs`, keeping `DelusionFix8GB`'s `250 ms` low-VRAM idle flush), moves heap/buffer allocations outside global locks (`sparse`, `mips`, `pieces`), adds `FreeRuns` size-class indexing + `LIVE_OBJECTS` fast-reject (`pieces.rs`), lock-free `HAS_OPS`/`KEPT_COUNT`/`TRIM_FRAME` mirrors (`mips.rs`), `O(N²)` `pack_members` layout + `gone` fast-reject (`poolheap.rs`), 1-slot reset caches across `ffxDestroyContext`/`ffxCreateContext` (`dlss.rs`, `fsr.rs`), and dynamic-resolution FG reuse + stack-batched pre/post barriers (`dlssfg.rs`).
+- **DLSS-FG Frame Pacing ([PR #745](https://github.com/gamingwithhomie/larp/pull/745), [PR #803](https://github.com/gamingwithhomie/larp/pull/803), `dlssfg.rs`):** Fits 4× generated deadlines within the title's `Kept` deadline (`anchor_deadlines`), raises `clamp_step` ceiling to `160 ms` for low-FPS dips, and caps `pacer()` anchor waits via `anchor_wait_cap`.
+- **Driving Shader Hitches & Long-Session Audio Crackling ([PR #763](https://github.com/gamingwithhomie/larp/pull/763)):** Adds `LARP_PIPELINE_DROP_GRACE_MS=2500` so budget-dropped graphics pipelines continue drawing without stalling mid-drive while compiling, pools deactivated `XApu` streams + decodes into shared `scratch` (`apu.rs`), pools `XMA` voice PCM/frame buffers (`audio.rs`), and flushes denormal floats via MXCSR FTZ/DAZ (`LARP_DENORMALS=keep` to disable, `placement.rs`).
+- **Scoped Copy Barriers & Warmup OOM Recovery ([PR #771](https://github.com/gamingwithhomie/larp/pull/771), [PR #849](https://github.com/gamingwithhomie/larp/pull/849) OOM deferral):** Opt-in `LARP_SCOPED_COPY_BARRIER=1` avoids full `SYNC_ALL` graphics drains on buffer-only copies (`barriers.rs`, `list.rs`, `passrec.rs`, `rt.rs`), and `pipeline/make.rs` only defers speculative graphics warmup under real `< 6 GiB` commit pressure (with retry backoff) instead of permanently latching off on a single `E_OUTOFMEMORY` shader.
+
+### Included from v1.3.1 (Direct-NGX DLSS Frame Generation Fix)
 - **Fix `LARP_FG_BACKEND=ngx` `0xBAD00005` (`InvalidParameter`) Evaluation Failure ([dlssfg.rs](larp-src/crates/larp-gpu/src/dlssfg.rs), [dlss.rs](larp-src/crates/larp-gpu/src/dlss.rs)):** Added required `DLSSG.InputBackbufferSubrect*`, `DLSSG.OutputInterpolatedSubrect*`, `DLSSG.HUDLessSubrect*`, `DLSSG.UISubrect*`, `DLSSG.UIAlphaSubrect*`, `DLSSG.BidirectionalDistortionField*`, `DLSSG.OutputRealSubrect*`, `DLSSG.BackbufferFrameID` (`u64`), `DLSSG.AutomodeOverrideReset`, `DLSSG.MvecInvalidValue`, `DLSSG.MinRelativeLinearDepthObjectSeparation` (`40.0`), and `DLSSG.Width` / `DLSSG.Height` in `make_ngx` / `evaluate`, validated `HUDLess` size/format against the kept picture before tagging, and added `bin\streamline` as a secondary NGX model search path so `nvngx_dlssg.dll` downloaded by `configure.cmd` is found automatically.
 
 ### Included from v1.3.0 (Ported from DILIH 1.1)
