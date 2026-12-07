@@ -8,11 +8,11 @@ Community bug-fix patches, 8 GB low-VRAM optimizations, and a standalone GPU lau
 ---
 
 > [!TIP]
-> **Latest Release — [`v1.5.0`](https://github.com/DelusionalWizard/DelusionFix/releases/tag/v1.5.0):** Adds opt-in `LARP_VIEW_SHAPES` for long-session descriptor growth, fixes source-build runtime setup, updates tiled shadow rendering, and pre-sizes XMA audio buffers for the configured decode lead. The new graphics paths still need in-game validation on DelusionFix.
+> **Latest Release — [`v1.5.1`](https://github.com/DelusionalWizard/DelusionFix/releases/tag/v1.5.1):** Restores Ultimate Edition and Vice City Pack recognition for owners, loads the packaged `bindings.ini`, refreshes key icons when the game reloads them, and uses direct mouse aim by default on the supported Xbox build.
 
 ## Which Download Should I Use?
 
-Download prebuilt zips from **[Releases (`v1.5.0`)](https://github.com/DelusionalWizard/DelusionFix/releases/latest)** — **or** clone the repo and run `.\build.cmd` to build straight into `dist\` using [`template/`](template/) without downloading a release zip:
+Download prebuilt zips from **[Releases (`v1.5.1`)](https://github.com/DelusionalWizard/DelusionFix/releases/latest)** — **or** clone the repo and run `.\build.cmd` to build straight into `dist\` using [`template/`](template/) without downloading a release zip:
 
 | File | Best For | What It Includes |
 | :--- | :--- | :--- |
@@ -74,10 +74,10 @@ Double-click **`LarpGpuFixer.exe`** inside your extracted `DelusionFix` folder (
 ## Controls & In-Game Menus
 
 - **Controllers:** Xbox controllers, DualShock 4, and DualSense work over USB or Bluetooth.
-- **Mouse & Keyboard:** Enabled automatically whenever `bindings.ini` is next to `options.ini` (rename or delete `bindings.ini` to use controller-only).
-  - **Gameplay:** `WASD` move, mouse aims `1:1`, Left Click shoot, Right Click aim, `Shift` sprint, mouse acts as stick on the weapon wheel.
+- **Mouse & Keyboard:** The game uses your existing `controls.ini` first, then the packaged `bindings.ini` beside `options.ini`. Set `LARP_CONTROLS=pad` for controller-only.
+  - **Gameplay:** `WASD` move, Left Click shoots, Right Click aims, and `Shift` sprints with the packaged bindings. On the supported Xbox build, default mouse aim uses direct raw input; the weapon wheel still uses the mouse as a stick. Set `LARP_MOUSE_CAMERA=stick` if you prefer stick look.
   - **Menus & Map:** Hover selects, Left Click = `A`, Right Click = Back, Scroll Wheel scrolls/zooms, drag to pan map, click to set waypoint.
-  - Keybindings and mouse sensitivity can be customized inside `bindings.ini`.
+  - Edit the active bindings file or use **F10 → Controls**. New bindings take effect immediately. Key icons refresh when the game reloads them; a screen already loaded may need to be reopened or the game restarted.
 - **In-Game Overlays:**
   - **`F9`** — Performance panel (FPS, frametime, VRAM usage)
   - **`F10`** — Graphics settings menu (DLSS / FSR upscaler, quality mode, sharpening, Frame Generation, NVIDIA Reflex). Saved automatically in `data\`. *(Render resolution is controlled only at launch via `options.ini`.)*
@@ -122,6 +122,10 @@ warm = all             ; all (precompile at menu up front), used (fast first boo
 - Lower `stream_budget` in `options.ini` (for example `2500` or `2000`).
 - Enable **DLSS** or **FSR** in the `F10` menu and keep Frame Generation off if VRAM is near 100% in `F9`.
 
+### Owned Ultimate Edition or Vice City Pack content missing
+- v1.5.1 restores the add-on check that earlier builds ignored. Run `configure.cmd` and select the add-ons you own on your Xbox account. For Ultimate Edition, the corresponding `options.ini` setting is `licenses = ultimate`.
+- This check runs at launch and is separate from your save. Keep your existing save files; you do not need to import them again.
+
 ### Blocky / Square Shadows (Sun or Interiors)
 - **Sun shadows:** Set `rt_directional_shadows = high` in `F10` or `data\<hash>\settings.ini`, then restart the game. Another workaround is `rt_directional_shadows = low`, `directional_screen_space_shadow_quality = 0`, and `shadow_soft_shadows = low`.
 - **Lamps and headlights:** If square shadows remain with local-light shadows above **Low**, try `rt_local_shadows = low`.
@@ -150,6 +154,10 @@ The complete Rust source code for both `larp-src/` and `larp-gpu-fixer/` is incl
 ---
 
 ## Summary of Fixes Included
+
+### New in v1.5.1
+- **Owned add-ons:** Restored the per-add-on check for Ultimate Edition and Vice City Pack. Saves are unchanged.
+- **Input:** Fixed the packaged bindings fallback and stale keyboard icons on reloaded screens. Direct mouse aim is now the default on the known game build, with a right-stick fallback.
 
 ### New in v1.5.0
 - **Long sessions:** Adapted CNF extras' `VIEW_SHAPES` design to keep eligible per-frame buffer views out of the permanent shape table. Diagnostic counters show recycled names, ordinary-table fallbacks and expired records. Retired GPU buffers are released at normal priority, and kept mip textures have local cache ceilings.

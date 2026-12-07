@@ -41,8 +41,7 @@ $absent = @(Get-LibrarySets | Where-Object { @(Get-MissingFiles $bin $_).Count }
 $runtime = @(Get-RuntimeLibrarySets | ForEach-Object { Get-MissingFiles $bin $_ })
 if ($runtime.Count) { Write-Warning "Runtime files missing: $($runtime -join ', '). Run configure.cmd to install them." }
 if ($owned.Count) { $env:LARP_OWNED = ($owned | ForEach-Object { $Addons[$_].id }) -join ',' }
-# Mouse and keyboard as a pad, as bindings.ini (beside options.ini) binds them; without the file, the
-# fixed keyboard table.
+# The bundled binding file is a fallback; an existing controls.ini still takes precedence.
 $bindings = Join-Path $here 'bindings.ini'
 if (Test-Path $bindings) { $env:LARP_MNK_BINDINGS = $bindings }
 

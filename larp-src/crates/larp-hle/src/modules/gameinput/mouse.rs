@@ -585,7 +585,7 @@ fn build_bindings(custom: &HashMap<String, String>) -> Bindings {
     push_bind(&["pause"], b'P', MENU);
     push_bind(&["view", "back", "select"], b'V', VIEW);
     push_bind(&["map"], b'M', MENU);
-    push_bind(&["a", "sprint"], 0x10, A);
+    push_bind(&["sprint", "a"], 0x10, A);
     push_bind(&["confirm"], 0x0D, A);
     push_bind(&["x", "jump", "melee"], 0x20, X);
     push_bind(&["b", "reload"], b'R', B);
@@ -673,6 +673,32 @@ fn upsert_ini_key(text: &str, key: &str, aliases: &[&str], value: &str) -> Strin
     joined
 }
 
+/// The old bindings template used a stick-scale sensitivity of 0.135
+/// and a separate direct aim scale. Normalize that format in memory so
+/// live sensitivity controls start at 1.0 and a subsequent save is stable.
+fn migrate_legacy_aim(entries: &mut HashMap<String, String>, text: &mut String) {
+    if entries.contains_key("native_aim")
+        || entries.contains_key("aim_sensitivity")
+        || !(entries.contains_key("nativeaim") || entries.contains_key("aimsensitivity"))
+    {
+        return;
+    }
+    for (legacy, key) in [("nativeaim", "native_aim"), ("aimsensitivity", "aim_sensitivity")] {
+        if let Some(value) = entries.remove(legacy) {
+            *text = upsert_ini_key(text, key, &[legacy], &value);
+            entries.insert(key.to_owned(), value);
+        }
+    }
+    if let Some(sensitivity) = entries.get_mut("sensitivity")
+        && let Ok(value) = sensitivity.parse::<f32>()
+        && value.is_finite()
+        && value > 0.0
+    {
+        *sensitivity = (value / 0.135).clamp(MIN_SENS, MAX_SENS).to_string();
+        *text = upsert_ini_key(text, "sensitivity", &[], sensitivity);
+    }
+}
+
 fn save_atomic(path: &Path, text: &str) -> std::io::Result<()> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
@@ -742,17 +768,31 @@ fn store() -> &'static Mutex<LiveStore> {
         if let Ok(cwd) = std::env::current_dir() {
             candidates.push(cwd.join("controls.ini"));
         }
+        // Preserve existing controls.ini selections before trying the older
+        // binding file shipped by the DelusionFix launchers.
+        if let Some(bindings) = std::env::var_os("LARP_MNK_BINDINGS").filter(|p| !p.is_empty()) {
+            candidates.push(PathBuf::from(bindings));
+        }
+        if let Ok(exe) = std::env::current_exe()
+            && let Some(root) = exe.parent().and_then(|bin| bin.parent())
+        {
+            candidates.push(root.join("bindings.ini"));
+        }
+        if let Ok(cwd) = std::env::current_dir() {
+            candidates.push(cwd.join("bindings.ini"));
+        }
         let mut tried: Vec<String> = Vec::new();
         for path in &candidates {
             tried.push(path.display().to_string());
             if let Ok(text) = std::fs::read_to_string(path) {
                 custom = parse_ini_text(&text);
                 raw_text = text;
+                migrate_legacy_aim(&mut custom, &mut raw_text);
                 loaded_path = Some(path.clone());
                 tracing::info!(
                     path = %path.display(),
                     entries = custom.len(),
-                    "loaded custom controls.ini"
+                    "loaded custom mouse & keyboard bindings"
                 );
                 break;
             }
@@ -760,7 +800,7 @@ fn store() -> &'static Mutex<LiveStore> {
         if custom.is_empty() {
             tracing::warn!(
                 searched = %tried.join("; "),
-                "no controls.ini found (default keybinds in use). To customise keys, copy controls.example.ini to controls.ini in your Larp folder (next to options.ini), or set LARP_CONTROLS_INI to its full path"
+                "no controls.ini or bindings.ini entries found (default keybinds in use)"
             );
         }
 
@@ -850,6 +890,7 @@ fn mutate_and_save(f: impl FnOnce(&mut LiveStore)) -> Result<PathBuf, String> {
         f(&mut guard);
         guard.bindings = Arc::new(build_bindings(&guard.entries));
         sync_atomics(&guard);
+        larp_game::prompts::use_bound_keys(bound_keys_of(&guard.bindings));
         (guard.path.clone(), guard.raw_text.clone())
     };
     save_atomic(&path, &text)
@@ -1090,7 +1131,10 @@ fn bound_keys_of(cfg: &Bindings) -> Vec<(larp_core::pad::PadControl, Vec<u8>)> {
     };
     let one = |vk: u8| if vk != 0 { vec![vk] } else { Vec::new() };
     let mouse_claimed = |vk: u8| {
-        cfg.buttons.iter().any(|&(k, _)| k == vk) || cfg.focus_vks.contains(&vk)
+        cfg.buttons.iter().any(|&(k, _)| k == vk)
+            || cfg.focus_vks.contains(&vk)
+            || cfg.left_trigger_vk == vk
+            || cfg.right_trigger_vk == vk
     };
     let then_mouse = |first: Vec<u8>, vk: u8| -> Vec<u8> {
         if mouse_claimed(vk) {
@@ -1114,14 +1158,36 @@ fn bound_keys_of(cfg: &Bindings) -> Vec<(larp_core::pad::PadControl, Vec<u8>)> {
         (C::RightShoulder, then_mouse(keys(RIGHT_SHOULDER), VK_XBUTTON2)),
         (C::LeftStick, keys(LEFT_STICK)),
         (C::RightStick, then_mouse(keys(RIGHT_STICK), VK_MBUTTON)),
-        // The mouse buttons are the triggers first (`mnk_pad`): aim and shoot.
-        (C::LeftTrigger, then(vec![VK_RBUTTON], &[cfg.left_trigger_vk])),
-        (C::RightTrigger, then(vec![VK_LBUTTON], &[cfg.right_trigger_vk])),
+        // mnk_pad does not keep the old mouse button when the trigger
+        // has been rebound to a different mouse button.
+        (C::LeftTrigger, trigger_prompt_keys(cfg.left_trigger_vk, b'Z', VK_RBUTTON)),
+        (C::RightTrigger, trigger_prompt_keys(cfg.right_trigger_vk, b'X', VK_LBUTTON)),
         (C::LeftStickUp, one(cfg.move_up)),
         (C::LeftStickDown, one(cfg.move_down)),
         (C::LeftStickLeft, one(cfg.move_left)),
         (C::LeftStickRight, one(cfg.move_right)),
     ]
+}
+
+fn trigger_prompt_keys(bound: u8, default_key: u8, default_mouse: u8) -> Vec<u8> {
+    match bound {
+        0 => vec![default_mouse],
+        vk if is_mouse_vk(vk) => vec![vk],
+        vk if vk == default_key => vec![default_mouse, vk],
+        vk => vec![vk, default_mouse],
+    }
+}
+
+pub(crate) fn direct_camera_default() -> bool {
+    let guard = store().lock().unwrap_or_else(|e| e.into_inner());
+    guard.entries.get("native_aim").is_none_or(|value| {
+        !matches!(value.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no")
+    })
+}
+
+pub(crate) fn aim_sensitivity() -> Option<f32> {
+    let guard = store().lock().unwrap_or_else(|e| e.into_inner());
+    guard.entries.get("aim_sensitivity")?.parse().ok()
 }
 
 pub fn mouse_captured() -> bool {
@@ -1763,6 +1829,26 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_aim_settings_are_normalized_once() {
+        let mut text = "Sensitivity = 0.135\nNativeAim = 0\nAimSensitivity = 0.002\n".to_owned();
+        let mut ini = parse_ini_text(&text);
+        migrate_legacy_aim(&mut ini, &mut text);
+        assert_eq!(ini["sensitivity"], "1");
+        assert_eq!(ini["native_aim"], "0");
+        assert_eq!(ini["aim_sensitivity"], "0.002");
+        assert_eq!(parse_ini_text(&text), ini);
+        migrate_legacy_aim(&mut ini, &mut text);
+        assert_eq!(ini["sensitivity"], "1");
+    }
+
+    #[test]
+    fn trigger_prompt_prefers_the_new_binding() {
+        assert_eq!(trigger_prompt_keys(b'X', b'X', 0x01), [0x01, b'X']);
+        assert_eq!(trigger_prompt_keys(b'K', b'X', 0x01), [b'K', 0x01]);
+        assert_eq!(trigger_prompt_keys(0x05, b'X', 0x01), [0x05]);
+    }
 
     fn ks(vk: u8) -> KeyState {
         KeyState {

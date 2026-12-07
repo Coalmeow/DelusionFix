@@ -44,10 +44,13 @@ Stock `larp` only supported keyboard-as-gamepad buttons with no mouse input. Our
 
 Both need build 1.0.2.1 (checked at start) and change nothing when left off.
 
-### Customizing Keybinds & Sensitivity (`controls.ini`)
-`controls.ini` is **optional** (defaults work automatically without creating it). To customize bindings or sensitivity:
+### Customizing Keybinds & Sensitivity
+`controls.ini` is **optional** (the packaged `bindings.ini` is used if there is no `controls.ini`). To customize bindings or sensitivity:
 1. Copy [`docs/controls.example.ini`](controls.example.ini) into your main **`Larp\`** folder and rename it to **`controls.ini`** (next to `options.ini`).
 2. Edit any key or sensitivity value and restart the game.
+3. You can also rebind in **F10 → Controls**; edits save to the active file. Key icons update when the game reloads the prompt artwork. Some screens may need a restart.
+
+On the supported Xbox build, aiming uses direct raw mouse counts by default. The weapon wheel keeps analog stick movement, and holding **Alt** uses stick movement for minigames. Use `native_aim = 0` in the active file or `LARP_MOUSE_CAMERA=stick` to use stick look all the time.
 
 ### Showing PC Key-Cap Button Prompts In-Game
 With `LARP_PROMPTS=auto` (the default) key caps are chosen at start when `LARP_CONTROLS=mnk` is set or no controller is connected. To force them anyway (for example with a pad plugged in), set in `Larp\bin\launch.ps1`:

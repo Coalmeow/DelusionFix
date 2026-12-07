@@ -956,7 +956,7 @@ fn show_controls(s: &State) {
         "Press any keyboard key or Mouse3/4/5 to bind. Esc cancels; Delete clears the binding.".to_owned()
     } else if let Some(ControlRow::Bind(i)) = list.get(at).copied() {
         format!(
-            "Default: {}. Applies immediately and updates controls.ini (keycap prompts update on restart).",
+            "Default: {}. Applies immediately. Key prompts refresh when the game reloads them; some may need a restart.",
             mouse::CONTROLS[i].default_text
         )
     } else {
