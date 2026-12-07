@@ -953,6 +953,22 @@ mod history_tests {
     }
 }
 
+/// Keep invalid dispatch scalars out of NGX's temporal history. A finite
+/// negative motion scale is valid and carries the title's sign convention.
+/// From ZerefDragnee1l, via larp-dilih 1.2.3.
+fn sanitize_ngx_scalars(
+    jitter: [f32; 2],
+    scale: [f32; 2],
+    pre_exposure: f32,
+    frame_ms: f32,
+) -> ([f32; 2], [f32; 2], f32, f32) {
+    let jitter = jitter.map(|v| if v.is_finite() { v } else { 0.0 });
+    let scale = scale.map(|v| if v.is_finite() && v != 0.0 { v } else { 1.0 });
+    let pre_exposure = if pre_exposure.is_finite() && pre_exposure > 0.0 { pre_exposure } else { 1.0 };
+    let frame_ms = if frame_ms.is_finite() && frame_ms >= 0.0 { frame_ms } else { 16.667 };
+    (jitter, scale, pre_exposure, frame_ms)
+}
+
 /// 1-slot reusable DLSS feature cache across title frame resets (`ffxDestroyContext`
 /// followed by `ffxCreateContext` with identical sizes/flags): avoids ~1.1-1.3 s
 /// synchronous NGX recreation stalls on settings changes and title resets.
@@ -1718,21 +1734,23 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             map.set_resource(c"Depth", depth);
             map.set_resource(c"MotionVectors", vectors);
             map.set_resource(c"ExposureTexture", exposure.unwrap_or(std::ptr::null_mut()));
+            let (jitter, scale, pre_exposure, frame_ms) =
+                sanitize_ngx_scalars(jitter, scale, pre_exposure, frame_ms);
             map.set_f32(c"Jitter.Offset.X", jitter[0]);
             map.set_f32(c"Jitter.Offset.Y", jitter[1]);
-            map.set_f32(c"MV.Scale.X", if scale[0] == 0.0 { 1.0 } else { scale[0] });
-            map.set_f32(c"MV.Scale.Y", if scale[1] == 0.0 { 1.0 } else { scale[1] });
+            map.set_f32(c"MV.Scale.X", scale[0]);
+            map.set_f32(c"MV.Scale.Y", scale[1]);
             map.set_i32(c"Reset", i32::from(reset));
             map.set_f32(c"Sharpness", 0.0);
             map.set_u32(c"DLSS.Render.Subrect.Dimensions.Width", render[0]);
             map.set_u32(c"DLSS.Render.Subrect.Dimensions.Height", render[1]);
-            map.set_f32(c"DLSS.Pre.Exposure", if pre_exposure == 0.0 { 1.0 } else { pre_exposure });
+            map.set_f32(c"DLSS.Pre.Exposure", pre_exposure);
             map.set_f32(c"DLSS.Exposure.Scale", 1.0);
             map.set_f32(c"FrameTimeDeltaInMsec", frame_ms);
             // SAFETY: an open host list, a live feature and its map.
             let result = unsafe { (ngx.evaluate)(raw, feature.handle as *const c_void, map.params, std::ptr::null()) };
             feature.history.evaluated(dispatch, result);
-            (result, reset)
+        (result, reset)
         };
         // NGX left the list in a state of its own.
         state.after_foreign(list);
@@ -1891,6 +1909,15 @@ pub(crate) fn report(frames: f64) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ngx_dispatch_replaces_invalid_scalars_and_preserves_valid_ones() {
+        let safe = super::sanitize_ngx_scalars([0.25, -0.5], [-1.0, 0.5], 2.5, 8.3);
+        assert_eq!(safe, ([0.25, -0.5], [-1.0, 0.5], 2.5, 8.3));
+        let invalid = super::sanitize_ngx_scalars(
+            [f32::NAN, f32::INFINITY], [-0.0, f32::NEG_INFINITY], f32::NAN, -1.0,
+        );
+        assert_eq!(invalid, ([0.0, 0.0], [1.0, 1.0], 1.0, 16.667));
+    }
     use super::*;
 
     #[test]

@@ -133,6 +133,8 @@ pub enum Mode {
     On = 1,
     /// On, and the card held at its highest clock.
     Boost = 2,
+    /// Follow frame generation unless the Reflex limiter was requested.
+    Auto = 3,
 }
 
 /// NVAPI's calls, or why there are none; looked for when the mode is first
@@ -140,7 +142,7 @@ pub enum Mode {
 static API: OnceLock<Result<Api, String>> = OnceLock::new();
 /// The mode asked for, the one last given to the driver (`NONE` before the
 /// first), and whether the driver has the mode on.
-static WANTED: AtomicU8 = AtomicU8::new(Mode::On as u8);
+static WANTED: AtomicU8 = AtomicU8::new(Mode::Auto as u8);
 static GIVEN: AtomicU8 = AtomicU8::new(NONE);
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static FRAME_CAP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -195,8 +197,15 @@ pub fn status() -> String {
 /// which needs Reflex.
 fn wanted_now() -> u8 {
     let wanted = WANTED.load(Relaxed);
+    let generating = crate::dlssfg::asked_count() != 0;
+    if wanted == Mode::Auto as u8 {
+        // larp-dilih 1.2.3 measured extra GPU idle time with Reflex on
+        // without FG. Follow the request so transient missed frames don't
+        // toggle the mode, and keep the optional Reflex limiter working.
+        return if generating || FRAME_CAP.load(Relaxed) != 0 { Mode::On as u8 } else { Mode::Off as u8 };
+    }
     let streamline = crate::slfg::live() || (crate::dlssfg::skodar_asked() && crate::skodar::ready());
-    if wanted == Mode::Off as u8 && streamline && crate::dlssfg::asked_count() != 0 { Mode::On as u8 } else { wanted }
+    if wanted == Mode::Off as u8 && streamline && generating { Mode::On as u8 } else { wanted }
 }
 
 // Streamline's Reflex and PCL: Skodar's where it loaded Streamline

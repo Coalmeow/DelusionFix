@@ -972,13 +972,14 @@ struct Context(*mut u32);
 impl Context {
     fn get(self, word: usize) -> u32 {
         // SAFETY: inside the context array; the title reads and writes it
-        // concurrently, like the hardware's.
-        unsafe { self.0.add(word).read_volatile() }
+        // concurrently, like the hardware's. Each word is aligned.
+        unsafe { AtomicU32::from_ptr(self.0.add(word)) }.load(Ordering::Acquire)
     }
 
+    #[cfg(test)]
     fn set(self, word: usize, value: u32) {
         // SAFETY: as above.
-        unsafe { self.0.add(word).write_volatile(value) }
+        unsafe { AtomicU32::from_ptr(self.0.add(word)) }.store(value, Ordering::Release);
     }
 
     fn field(self, word: usize, shift: u32, bits: u32) -> u32 {
@@ -987,7 +988,13 @@ impl Context {
 
     fn set_field(self, word: usize, shift: u32, bits: u32, value: u32) {
         let mask = ((1u32 << bits) - 1) << shift;
-        self.set(word, (self.get(word) & !mask) | ((value << shift) & mask));
+        // From larp-dilih 1.2.3: preserve an input-size or valid-bit update
+        // made by the title while the layer is updating a different field.
+        // SAFETY: each context word is aligned and within the context array.
+        let word = unsafe { AtomicU32::from_ptr(self.0.add(word)) };
+        let _ = word.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |current| {
+            Some((current & !mask) | ((value << shift) & mask))
+        });
     }
 
     fn channels(self) -> usize {

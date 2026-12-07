@@ -10996,7 +10996,7 @@ impl<'a> Lower<'a> {
                         return int(self, mine);
                     }
                     let c = self.cur;
-                    if guard.is_none() && super::shader_opt() & super::bitcode::opt::FIRST != 0 {
+                    if guard.is_none() && super::shader_opt_for_program() & super::bitcode::opt::FIRST != 0 {
                         // Every lane is in EXEC: the console's first lane is
                         // lane 0, which the lower half of every console wave
                         // has. No half needs to ask the other whether it has

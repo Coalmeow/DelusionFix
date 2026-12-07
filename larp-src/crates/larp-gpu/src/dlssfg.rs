@@ -91,7 +91,9 @@ use windows::Win32::Graphics::Direct3D12::{
     D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATES, ID3D12CommandAllocator, ID3D12Fence,
     ID3D12GraphicsCommandList, ID3D12Resource,
 };
-use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_SAMPLE_DESC};
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_FORMAT, DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_SAMPLE_DESC,
+};
 use windows::Win32::Graphics::Dxgi::IDXGISwapChain3;
 use windows::core::Interface;
 
@@ -101,6 +103,25 @@ use crate::object::This;
 
 /// `NVSDK_NGX_Feature_FrameGeneration`.
 const NGX_FEATURE_FRAME_GENERATION: i32 = 11;
+
+fn color_buffers_hdr(format: i32, hdr_active: bool) -> bool {
+    format == DXGI_FORMAT_R16G16B16A16_FLOAT.0
+        || (format == DXGI_FORMAT_R10G10B10A2_UNORM.0 && hdr_active)
+}
+
+#[cfg(test)]
+mod hdr_tests {
+    use super::*;
+
+    #[test]
+    fn color_buffers_hdr_tracks_scrgb_and_active_hdr10_pq() {
+        assert!(color_buffers_hdr(DXGI_FORMAT_R16G16B16A16_FLOAT.0, false));
+        assert!(color_buffers_hdr(DXGI_FORMAT_R16G16B16A16_FLOAT.0, true));
+        assert!(color_buffers_hdr(DXGI_FORMAT_R10G10B10A2_UNORM.0, true));
+        assert!(!color_buffers_hdr(DXGI_FORMAT_R10G10B10A2_UNORM.0, false));
+        assert!(!color_buffers_hdr(windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8G8B8A8_UNORM.0, true));
+    }
+}
 
 /// The most frames generated to one of the title's (a 4x rate).
 const MOST_GENERATED: u32 = 3;
@@ -598,21 +619,28 @@ static COPIES: Mutex<CopySets> = Mutex::new(CopySets { sets: Vec::new(), next: 0
 /// Streamline may read the tagged textures on its own queue after Present.
 /// Keep them out of the copy pool until its input-completion fence passes.
 struct TaggedInputs {
-    _copies: Arc<InputCopies>,
+    _inputs: SkodarFrameInputs,
     completion: Option<crate::skodar::InputCompletion>,
     present: u64,
 }
 
+struct SkodarFrameInputs {
+    _copies: Arc<InputCopies>,
+    _hudless: Option<Arc<ID3D12Resource>>,
+}
+
 struct SkodarInputs {
-    pending: Option<Arc<InputCopies>>,
+    pending: Option<SkodarFrameInputs>,
     tagged: Vec<TaggedInputs>,
     present: u64,
+    earlier: Option<View>,
 }
 
 static SKODAR_INPUTS: Mutex<SkodarInputs> = Mutex::new(SkodarInputs {
     pending: None,
     tagged: Vec::new(),
     present: 0,
+    earlier: None,
 });
 
 /// Inputs by the title list their dispatch was recorded into, until that
@@ -1609,7 +1637,10 @@ fn evaluate(list: &ID3D12GraphicsCommandList, e: &Evaluation, index: u32) -> u32
     map.set_f32(c"DLSSG.CameraFar", view.far);
     map.set_f32(c"DLSSG.CameraFOV", view.fov);
     map.set_f32(c"DLSSG.CameraAspectRatio", view.aspect);
-    map.set_u32(c"DLSSG.ColorBuffersHDR", u32::from(e.pictures.made_for.2 == DXGI_FORMAT_R16G16B16A16_FLOAT.0));
+    map.set_u32(
+        c"DLSSG.ColorBuffersHDR",
+        u32::from(color_buffers_hdr(e.pictures.made_for.2, crate::hdr::hdr_active())),
+    );
     map.set_u32(c"DLSSG.DepthInverted", u32::from(inputs.depth_inverted));
     map.set_u32(c"DLSSG.CameraMotionIncluded", 1);
     map.set_u32(c"DLSSG.Reset", u32::from(e.reset && index == 1));
@@ -1779,7 +1810,7 @@ pub(crate) fn present(
     // Skodar: Streamline's swap chain makes, shows and paces the frames at
     // the caller's own present.
     if target.0 == Generator::Skodar {
-        return present_skodar(window, plain, target.1);
+        return present_skodar(host, swap_chain, (shown, over, hudless.as_ref()), (window, format), plain, target.1);
     }
     if target.1 == 0 && generated_each() == 0 {
         // Off, and nothing of ours is left.
@@ -2171,11 +2202,102 @@ pub(crate) fn present(
     true
 }
 
-/// [`present`] with Skodar: the frame's depth and motion vectors are tagged
+struct SkodarColor {
+    commands: Presenting,
+    textures: Vec<Arc<ID3D12Resource>>,
+}
+
+static SKODAR_COLOR: Mutex<Option<SkodarColor>> = Mutex::new(None);
+
+/// Draw the interface-free picture at swap-chain size for Skodar
+/// (larp-dilih 1.2.3). A texture can be reused only after both our list
+/// and Streamline have finished with it.
+fn skodar_color(
+    host: &Host,
+    swap_chain: &IDXGISwapChain3,
+    (shown, over, copy): (&crate::resource::HostTexture, &[Over], Option<&ID3D12Resource>),
+    output: ([u32; 2], DXGI_FORMAT),
+) -> Option<Arc<ID3D12Resource>> {
+    if !crate::hudless::wanted() || (over.is_empty() && copy.is_none()) {
+        return None;
+    }
+    let mut color = held(&SKODAR_COLOR);
+    if color.as_ref().is_some_and(|c| c.commands.swap_chain != *swap_chain) {
+        color.take()?.commands.wait();
+    }
+    if color.is_none() {
+        *color = Some(SkodarColor {
+            commands: Presenting::new(host, swap_chain, output)?,
+            textures: Vec::new(),
+        });
+    }
+    let color = color.as_mut()?;
+    if color.commands.window != output {
+        color.commands.window = output;
+        color.textures.clear();
+    }
+    // SAFETY: our command fence.
+    let finished = unsafe { color.commands.fence.GetCompletedValue() };
+    color.commands.retiring.retain(|(value, _)| *value > finished);
+    let (window, format) = output;
+    let target = if let Some(free) = color.textures.iter().find(|t| Arc::strong_count(t) == 1) {
+        free.clone()
+    } else {
+        if color.textures.len() == COPY_SETS || crate::cardmem::over_target() {
+            return None;
+        }
+        let desc = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+            Width: u64::from(window[0]),
+            Height: window[1],
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            Format: format,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Flags: windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+            ..Default::default()
+        };
+        let target = Arc::new(texture(&desc, PICTURE_REST)?);
+        color.textures.push(target.clone());
+        target
+    };
+    let mut drawn = false;
+    let ran = color.commands.run(host, |list| {
+        // SAFETY: the output is ours, and both source paths restore the
+        // title texture or captured copy to its prior state.
+        unsafe {
+            list.ResourceBarrier(&[transition(&target, PICTURE_REST, D3D12_RESOURCE_STATE_RENDER_TARGET)]);
+            if !over.is_empty() {
+                let (read, restore) = crate::barriers::bracket(shown, crate::barriers::ACCESS_SHADER_RESOURCE);
+                crate::barriers::record_textures(list, &read);
+                drawn = crate::planes::record(host, list, &target, window, format, &shown.texture, format, false);
+                crate::barriers::record_textures(list, &restore);
+            } else if let Some(copy) = copy {
+                list.ResourceBarrier(&[transition(copy, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE)]);
+                drawn = crate::planes::record(host, list, &target, window, format, copy, copy.GetDesc().Format, false);
+                list.ResourceBarrier(&[transition(copy, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST)]);
+            }
+            list.ResourceBarrier(&[transition(&target, D3D12_RESOURCE_STATE_RENDER_TARGET, PICTURE_REST)]);
+        }
+    });
+    if ran {
+        color.commands.retire(Box::new((target.clone(), shown.texture.clone(), copy.cloned())));
+    }
+    (ran && drawn).then_some(target)
+}
+
+/// [`present`] with Skodar: the frame's inputs are tagged
 /// and Streamline's swap chain makes and paces the generated frames at the
 /// host's own present; ours shows nothing. Always false: the caller
 /// presents, through Streamline's proxy. (The larp-framegen build's.)
-fn present_skodar(window: [u32; 2], plain: bool, wanted: u32) -> bool {
+fn present_skodar(
+    host: &Host,
+    swap_chain: &IDXGISwapChain3,
+    source: (&crate::resource::HostTexture, &[Over], Option<&ID3D12Resource>),
+    (window, format): ([u32; 2], DXGI_FORMAT),
+    plain: bool,
+    wanted: u32,
+) -> bool {
     let _zone = larp_tracy::zone!("frame generation: Skodar present");
     TITLE_FRAMES.fetch_add(1, Relaxed);
     let inputs = held(&SUBMITTED).take();
@@ -2186,9 +2308,35 @@ fn present_skodar(window: [u32; 2], plain: bool, wanted: u32) -> bool {
     if plain && wanted > 0 {
         STEPPED_ASIDE.fetch_add(1, Relaxed);
     }
-    if inputs.as_ref().is_some_and(|i| i.reset) {
+    let view = inputs.as_ref().and_then(|i| i.camera.as_ref().and_then(|camera| View::of(camera, i)));
+    let earlier = held(&SKODAR_INPUTS).earlier;
+    let reset = inputs.as_ref().is_some_and(|i| i.reset) || view.is_some() != earlier.is_some();
+    if reset {
         RESETS.fetch_add(1, Relaxed);
     }
+    let camera = view.as_ref().map(|view| {
+        let before = earlier.as_ref().filter(|_| !reset).unwrap_or(view);
+        let [right, up, forward, position] = view.axes();
+        crate::skodar::Camera {
+            view_to_clip: single(&view.to_clip),
+            clip_to_view: single(&view.from_clip),
+            clip_to_prev_clip: single(&view.clip_to_clip_of(before)),
+            prev_clip_to_clip: single(&before.clip_to_clip_of(view)),
+            position,
+            up,
+            right,
+            forward,
+            near: view.near,
+            far: view.far,
+            fov: view.fov,
+            aspect: view.aspect,
+        }
+    });
+    let hudless = if count > 0 && inputs.is_some() {
+        skodar_color(host, swap_chain, source, (window, format))
+    } else {
+        None
+    };
     let frame = inputs.as_ref().map(|i| crate::skodar::Frame {
         depth: &i.copies.depth,
         vectors: &i.copies.vectors,
@@ -2196,11 +2344,13 @@ fn present_skodar(window: [u32; 2], plain: bool, wanted: u32) -> bool {
         vectors_size: i.vectors_size,
         vectors_scale: i.vectors_scale,
         jitter: i.jitter,
-        reset: i.reset,
+        reset,
         planes: i.planes,
         fov: i.fov,
         depth_inverted: i.depth_inverted,
         vectors_jittered: i.vectors_jittered,
+        camera,
+        hudless: hudless.as_deref().map(|texture| (texture, PICTURE_REST.0 as u32)),
     });
     let on = crate::skodar::present(
         crate::reflex::presenting(),
@@ -2209,8 +2359,12 @@ fn present_skodar(window: [u32; 2], plain: bool, wanted: u32) -> bool {
         crate::host::swap_chain_buffer_count(),
         count,
     );
-    if on && let Some(inputs) = inputs.as_ref() {
-        held(&SKODAR_INPUTS).pending = Some(inputs.copies.clone());
+    {
+        let mut tagged = held(&SKODAR_INPUTS);
+        tagged.earlier = if on && count > 0 { view } else { None };
+        if count > 0 && let Some(inputs) = &inputs {
+            tagged.pending = Some(SkodarFrameInputs { _copies: inputs.copies.clone(), _hudless: hudless });
+        }
     }
     let each = if on { count.min(crate::skodar::generating()) } else { 0 };
     let index = Generator::Skodar.index();
@@ -2239,8 +2393,8 @@ pub(crate) fn skodar_presented(swap_chain: &IDXGISwapChain3, success: bool) {
     let mut inputs = held(&SKODAR_INPUTS);
     inputs.present += 1;
     let present = inputs.present;
-    if let Some(copies) = inputs.pending.take() {
-        inputs.tagged.push(TaggedInputs { _copies: copies, completion, present });
+    if let Some(tagged) = inputs.pending.take() {
+        inputs.tagged.push(TaggedInputs { _inputs: tagged, completion, present });
     }
     inputs.tagged.retain(|i| match &i.completion {
         Some(completion) => !completion.finished(),
@@ -2289,6 +2443,10 @@ impl StreamlineRecovery {
 /// waits to be shown, and no list of ours that names a buffer still runs.
 pub(crate) fn before_resize() {
     crate::skodar::resizing();
+    held(&SKODAR_INPUTS).earlier = None;
+    if let Some(color) = held(&SKODAR_COLOR).take() {
+        color.commands.wait();
+    }
     let mut presenting = held(&PRESENTING);
     let Some(p) = presenting.as_mut() else { return };
     DROPPED.fetch_add(p.waiting.len() as u64, Relaxed);

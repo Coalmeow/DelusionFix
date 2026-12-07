@@ -757,7 +757,7 @@ pub(crate) struct Plane {
     resources: *const This,
     _source: *const u8,
     _placement: *const u8,
-    _colour_space: u32,
+    colour_space: u32,
     _rest: [u32; 7],
 }
 const _: () = assert!(std::mem::size_of::<Plane>() == 72);
@@ -1041,9 +1041,21 @@ extern "system" fn present(
     if crate::capture::listed(frame) {
         crate::capture::dump_targets(frame);
     }
-    if planes > 0
+    let all = if planes > 0 && !plane_parameters.is_null() {
         // SAFETY: the title passes `planes` plane descriptions.
-        && let Some(plane) = unsafe { plane_parameters.as_ref() }
+        unsafe { std::slice::from_raw_parts(plane_parameters, planes as usize) }
+    } else {
+        &[]
+    };
+    // The HDR title can submit the 8-bit HUD first and the HDR10 scene
+    // second. Let the scene set the swap-chain format, then blend the HUD.
+    // From Mathi5, via larp-dilih.
+    let hdr10 = windows::Win32::Graphics::Dxgi::Common::DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020.0 as u32;
+    let base = all
+        .iter()
+        .position(|p| p.colour_space == hdr10 && p.count != 0 && !p.resources.is_null())
+        .unwrap_or(0);
+    if let Some(plane) = all.get(base)
         && plane.count > 0
         && !plane.resources.is_null()
         // SAFETY: the plane lists `count` resources.
@@ -1055,12 +1067,10 @@ extern "system" fn present(
         if crate::capture::listed(frame) {
             tracing::debug!(frame, resource = ?resource, layouts = ?texture.layouts(), "present: a captured frame's picture");
         }
-        // The planes after the first, each by its first resource.
-        let over: Vec<_> = (1..planes as usize)
-            // SAFETY: the title passes `planes` plane descriptions; each
-            // lists `count` resources.
-            .filter_map(|i| unsafe {
-                let plane = &*plane_parameters.add(i);
+        let over: Vec<_> = all.iter().enumerate()
+            .filter(|(index, _)| *index != base)
+            // SAFETY: each plane lists `count` resources.
+            .filter_map(|(_, plane)| unsafe {
                 (plane.count > 0 && !plane.resources.is_null())
                     .then(|| crate::resource::host_copy(*plane.resources))
                     .flatten()

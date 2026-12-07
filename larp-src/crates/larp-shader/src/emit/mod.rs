@@ -304,6 +304,15 @@ pub fn shader_opt() -> u32 {
     *PASSES.get_or_init(|| parse_shader_opt(std::env::var("LARP_SHADER_OPT").ok().as_deref()))
 }
 
+/// The global optimizer setting, narrowed for the shader being translated.
+fn shader_opt_for_program() -> u32 {
+    if by_hash::current_hash() == by_hash::DEFERRED_LIGHTING {
+        0
+    } else {
+        shader_opt()
+    }
+}
+
 /// `LARP_SHADER_OPT`'s value; every pass when it is unset or
 /// unreadable.
 fn parse_shader_opt(value: Option<&str>) -> u32 {

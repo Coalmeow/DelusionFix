@@ -11,15 +11,19 @@
 //! console's display lays them over each other.
 //!
 //! Here the window's back buffer is the screen: every plane is drawn over
-//! all of it, stretched if it is of another size, in the order the title
-//! gives them, the first as it is and each later one blended over what is
-//! there by its alpha. The blend takes the plane's colours as already
+//! all of it, stretched if it is of another size, the base plane as it is
+//! and each other one, in the order the title gives them, blended over what
+//! is there by its alpha. The blend takes the plane's colours as already
 //! weighted by its alpha (one, one minus alpha): that is what blending
 //! interface elements into a cleared target leaves in it.
 //!
+//! The base is the first plane, except under an HDR output mode with two
+//! planes: there `frame_end` gives the interface first (sRGB, 8 bits) and
+//! the scene second (HDR10 colour space, 10 bits), and the scene is the
+//! base, the interface blended over it (`queue::base_plane`).
+//!
 //! Not read in the title: the blend its own one-plane path uses for the
-//! same picture, and the order under an HDR output mode, where `frame_end`
-//! gives the interface first (the layer reports no such mode).
+//! same picture.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -61,13 +65,17 @@ float3 linear_to_pq(float3 nits) {
 float4 adjust_plane(float4 col, float exposure, uint mode) {
     // mode & 2: SDR UI plane over HDR10 PQ back buffer
     if ((mode & 2u) != 0u) {
-        float3 lin709 = pow(saturate(col.rgb), 2.2);
+        // The blend expects premultiplied colour. Convert the straight
+        // colour first so the PQ curve doesn't brighten low-alpha edges.
+        float alpha = saturate(col.a);
+        float3 lin709 = pow(saturate(col.rgb / max(alpha, 1e-4)), 2.2);
         float3 lin2020 = float3(
             0.6274039 * lin709.r + 0.3292830 * lin709.g + 0.0433131 * lin709.b,
             0.0690973 * lin709.r + 0.9195404 * lin709.g + 0.0113623 * lin709.b,
             0.0163914 * lin709.r + 0.0880133 * lin709.g + 0.8955953 * lin709.b
         );
-        col.rgb = linear_to_pq(lin2020 * paper_white_nits);
+        col.rgb = linear_to_pq(lin2020 * paper_white_nits) * alpha;
+        col.a = alpha;
         return col;
     }
     if (exposure != 1.0) {
@@ -403,6 +411,7 @@ pub(crate) fn record_composite(
 ) -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     if !*ON.get_or_init(|| std::env::var_os("LARP_PLANE_COMPOSITE").is_none_or(|v| v != "0"))
+        || crate::hdr::hdr_active()
         || !matches!(format, DXGI_FORMAT_R8G8B8A8_UNORM | DXGI_FORMAT_B8G8R8A8_UNORM | DXGI_FORMAT_R10G10B10A2_UNORM)
         || (u64::from(size[0]) * 9 != u64::from(size[1]) * 16 && fit_ui_aspect(size, ui.0))
     {

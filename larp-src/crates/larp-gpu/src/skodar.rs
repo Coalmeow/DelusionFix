@@ -554,6 +554,25 @@ pub(crate) struct Frame<'a> {
     pub fov: f32,
     pub depth_inverted: bool,
     pub vectors_jittered: bool,
+    pub camera: Option<Camera>,
+    pub hudless: Option<(&'a ID3D12Resource, u32)>,
+}
+
+/// The title's unjittered camera and its motion since the last present, in
+/// Streamline's row-vector layout (Skodar's update via larp-dilih 1.2.3).
+pub(crate) struct Camera {
+    pub view_to_clip: abi::Float4x4,
+    pub clip_to_view: abi::Float4x4,
+    pub clip_to_prev_clip: abi::Float4x4,
+    pub prev_clip_to_clip: abi::Float4x4,
+    pub position: [f32; 3],
+    pub up: [f32; 3],
+    pub right: [f32; 3],
+    pub forward: [f32; 3],
+    pub near: f32,
+    pub far: f32,
+    pub fov: f32,
+    pub aspect: f32,
 }
 
 const IDENTITY: abi::Float4x4 = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
@@ -585,37 +604,54 @@ fn unprojection(m: &abi::Float4x4) -> abi::Float4x4 {
     [[1.0 / x, 0.0, 0.0, 0.0], [0.0, 1.0 / y, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0 / b], [0.0, 0.0, 1.0, -a / b]]
 }
 
-/// A frame's constants, as Darner makes them: no camera matrices of the
-/// title's are needed, its projection is made of the field of view, the
-/// aspect and the depth range; camera motion is in the motion vectors, so
-/// the camera stands at the origin and clip-to-previous-clip is the
-/// identity.
+/// Use the title's camera when recorded. Without it, retain Darner's
+/// projection-only fallback, with motion supplied by the vectors.
 fn constants(f: &Frame) -> abi::Constants {
-    let (near, far) = (f.planes[0].min(f.planes[1]), f.planes[0].max(f.planes[1]));
-    let aspect = f.render[0].max(1) as f32 / f.render[1].max(1) as f32;
-    let to_clip = projection(near, far, f.fov, aspect, f.depth_inverted);
+    let fallback;
+    let camera = if let Some(camera) = &f.camera {
+        camera
+    } else {
+        let (near, far) = (f.planes[0].min(f.planes[1]), f.planes[0].max(f.planes[1]));
+        let aspect = f.render[0].max(1) as f32 / f.render[1].max(1) as f32;
+        let view_to_clip = projection(near, far, f.fov, aspect, f.depth_inverted);
+        fallback = Camera {
+            view_to_clip,
+            clip_to_view: unprojection(&view_to_clip),
+            clip_to_prev_clip: IDENTITY,
+            prev_clip_to_clip: IDENTITY,
+            position: [0.0; 3],
+            up: [0.0, 1.0, 0.0],
+            right: [1.0, 0.0, 0.0],
+            forward: [0.0, 0.0, 1.0],
+            near,
+            far,
+            fov: f.fov,
+            aspect,
+        };
+        &fallback
+    };
     let scale = |i: usize| {
-        let s = if f.vectors_scale[i] == 0.0 { f.vectors_size[i] as f32 } else { f.vectors_scale[i] };
-        s / f.vectors_size[i].max(1) as f32
+        let s = f.vectors_scale[i];
+        if s.is_finite() && s != 0.0 { s / f.vectors_size[i].max(1) as f32 } else { 1.0 }
     };
     abi::Constants {
         base: abi::BaseStructure::new(abi::CONSTANTS, 2),
-        camera_view_to_clip: to_clip,
-        clip_to_camera_view: unprojection(&to_clip),
+        camera_view_to_clip: camera.view_to_clip,
+        clip_to_camera_view: camera.clip_to_view,
         clip_to_lens_clip: IDENTITY,
-        clip_to_prev_clip: IDENTITY,
-        prev_clip_to_clip: IDENTITY,
-        jitter_offset: f.jitter,
+        clip_to_prev_clip: camera.clip_to_prev_clip,
+        prev_clip_to_clip: camera.prev_clip_to_clip,
+        jitter_offset: f.jitter.map(|v| if v.is_finite() { v } else { 0.0 }),
         mvec_scale: [scale(0), scale(1)],
         camera_pinhole_offset: [0.0, 0.0],
-        camera_pos: [0.0, 0.0, 0.0],
-        camera_up: [0.0, 1.0, 0.0],
-        camera_right: [1.0, 0.0, 0.0],
-        camera_fwd: [0.0, 0.0, 1.0],
-        camera_near: near,
-        camera_far: far,
-        camera_fov: f.fov,
-        camera_aspect_ratio: aspect,
+        camera_pos: camera.position,
+        camera_up: camera.up,
+        camera_right: camera.right,
+        camera_fwd: camera.forward,
+        camera_near: camera.near,
+        camera_far: camera.far,
+        camera_fov: camera.fov,
+        camera_aspect_ratio: camera.aspect,
         motion_vectors_invalid_value: 0.0,
         depth_inverted: abi::boolean(f.depth_inverted),
         camera_motion_included: abi::TRUE,
@@ -655,9 +691,14 @@ pub(crate) fn present(number: u64, frame: Option<&Frame>, size: [u32; 2], buffer
             }
             let mut depth = abi::Resource::texture(f.depth.as_raw(), INPUT_STATE);
             let mut vectors = abi::Resource::texture(f.vectors.as_raw(), INPUT_STATE);
+            let mut hudless = f.hudless.map(|(t, state)| abi::Resource::texture(t.as_raw(), state));
             let tags = [
                 abi::ResourceTag::new(&mut depth, abi::BUFFER_DEPTH, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(f.render)),
                 abi::ResourceTag::new(&mut vectors, abi::BUFFER_MOTION_VECTORS, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(f.vectors_size)),
+                abi::ResourceTag::new(
+                    hudless.as_mut().map_or(std::ptr::null_mut(), std::ptr::from_mut),
+                    abi::BUFFER_HUDLESS_COLOR, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(size),
+                ),
             ];
             // SAFETY: tags of live textures in the state they are in at the
             // present, which follows the lists that wrote them on the queue.
@@ -676,6 +717,8 @@ pub(crate) fn present(number: u64, frame: Option<&Frame>, size: [u32; 2], buffer
                 depth_inverted = f.depth_inverted,
                 jitter = ?constants.jitter_offset,
                 mvec_scale = ?constants.mvec_scale,
+                camera = f.camera.is_some(),
+                hudless = f.hudless.is_some(),
                 "Streamline frame generation: the first frame with depth and motion vectors tagged"
             );
             code == abi::RESULT_OK && tagged == abi::RESULT_OK
@@ -683,7 +726,7 @@ pub(crate) fn present(number: u64, frame: Option<&Frame>, size: [u32; 2], buffer
         _ => {
             if given.on {
                 // What was tagged may no longer hold what it did.
-                let tags = [abi::BUFFER_DEPTH, abi::BUFFER_MOTION_VECTORS]
+                let tags = [abi::BUFFER_DEPTH, abi::BUFFER_MOTION_VECTORS, abi::BUFFER_HUDLESS_COLOR]
                     .map(|kind| abi::ResourceTag::new(std::ptr::null_mut(), kind, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(size)));
                 // SAFETY: null tags.
                 unsafe { (sl.set_tag_for_frame)(token, &viewport, tags.as_ptr(), tags.len() as u32, std::ptr::null_mut()) };

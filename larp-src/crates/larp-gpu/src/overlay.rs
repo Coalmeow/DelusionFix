@@ -503,7 +503,7 @@ fn half(v: f32) -> u16 {
 /// # Safety
 /// `to` must be writable for `pitch * picture.height` bytes, and `pitch`
 /// at least `picture.width * texel.bytes()`.
-pub(crate) unsafe fn encode(picture: &Picture, texel: Texel, to: *mut u8, pitch: usize) {
+unsafe fn encode(picture: &Picture, texel: Texel, pq_white: Option<f32>, to: *mut u8, pitch: usize) {
     let linear = |v: u8| {
         let c = f32::from(v) / 255.0;
         if c <= 0.04045 {
@@ -512,6 +512,12 @@ pub(crate) unsafe fn encode(picture: &Picture, texel: Texel, to: *mut u8, pitch:
             ((c + 0.055) / 1.055).powf(2.4)
         }
     };
+    let linear_half = (texel == Texel::Rgba16f)
+        .then(|| std::array::from_fn::<u16, 256, _>(|v| half(linear(v as u8))));
+    // Repeated panel colours should not run the PQ curve per pixel on the
+    // present thread (sov87, larp-dilih PR #205).
+    let mut pq_cache = std::collections::HashMap::new();
+    let mut previous = None;
     for y in 0..picture.height as usize {
         let row = &picture.pixels[y * picture.width as usize..(y + 1) * picture.width as usize];
         // SAFETY: inside the caller's rows.
@@ -530,11 +536,23 @@ pub(crate) unsafe fn encode(picture: &Picture, texel: Texel, to: *mut u8, pitch:
                         .write_unaligned([b, g, r, 255]),
                     Texel::Rgb10a2 => {
                         let ten = |v: u8| u32::from(v) * 1023 / 255;
-                        let v = ten(r) | ten(g) << 10 | ten(b) << 20 | 3 << 30;
+                        let rgb = [r, g, b];
+                        let v = if let Some(white) = pq_white {
+                            if let Some((_, word)) = previous.filter(|(last, _)| *last == rgb) {
+                                word
+                            } else {
+                                let word = *pq_cache.entry(rgb).or_insert_with(|| crate::hdr::pq_word(rgb, white));
+                                previous = Some((rgb, word));
+                                word
+                            }
+                        } else {
+                            ten(r) | ten(g) << 10 | ten(b) << 20 | 3 << 30
+                        };
                         out.add(4 * x).cast::<u32>().write_unaligned(v);
                     }
                     Texel::Rgba16f => {
-                        let v = [half(linear(r)), half(linear(g)), half(linear(b)), half(1.0)];
+                        let table = linear_half.as_ref().expect("float texel lookup");
+                        let v = [table[usize::from(r)], table[usize::from(g)], table[usize::from(b)], 0x3c00];
                         out.add(8 * x).cast::<[u16; 4]>().write_unaligned(v);
                     }
                 }
@@ -859,7 +877,7 @@ mod copy {
     /// it. A changed panel is drawn into a new buffer; the one before lives
     /// on with the lists that copy from it.
     struct Drawn {
-        output: (u32, u32, i32, (u32, u32)),
+        output: (u32, u32, i32, (u32, u32), bool),
         buffer: Option<(ID3D12Resource, D3D12_PLACED_SUBRESOURCE_FOOTPRINT)>,
         number: u64,
         /// How far the picture stands in from the output's edges (the
@@ -933,7 +951,8 @@ mod copy {
     ) -> Option<ID3D12Resource> {
         let mut drawn = DRAWN[place as usize].lock().unwrap_or_else(|e| e.into_inner());
         let sq = squeeze_of(width, height);
-        let output = (width, height, format.0, sq);
+        let hdr10 = texel == Texel::Rgb10a2 && crate::hdr::hdr_active();
+        let output = (width, height, format.0, sq, hdr10);
         if drawn.as_ref().is_some_and(|d| d.output != output) {
             *drawn = None;
         }
@@ -993,7 +1012,7 @@ mod copy {
             };
             // SAFETY: the new buffer, mapped, is `pitch` bytes a row for the
             // picture's rows, and nothing reads it yet.
-            unsafe { encode(&picture, texel, data, pitch as usize) };
+            unsafe { encode(&picture, texel, hdr10.then(crate::hdr::paper_white), data, pitch as usize) };
             d.buffer = Some((resource, footprint));
             d.number = number;
             d.inset = inset;

@@ -494,6 +494,10 @@ fn rule_of(h: u64) -> Option<Rule> {
 /// [`rules_for`] of a program no table names.
 pub const NO_RULES: [u8; 32] = [0; 32];
 
+/// The deferred lighting pass uses its whole-wave lowering without the
+/// optional cleanup passes, as in the local-light fix from larp-dilih.
+pub(super) const DEFERRED_LIGHTING: u64 = 0xf0c9_1b4d_2578_f5bf;
+
 /// The rules by hash that apply to the program in `container`, as one digest of their values
 /// (not of their source text, so that a comment or the order of a table's entries changes
 /// nothing): what each lookup above gives for it, the same lookups [`super::translate`]
@@ -580,6 +584,11 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
     }
     // (tag 7)
     any |= super::sites::feed(h, &mut f);
+    if h == DEFERRED_LIGHTING {
+        f.u64(9);
+        f.u32(0); // no cleanup passes
+        any = true;
+    }
     if any { *f.0.finalize().as_bytes() } else { NO_RULES }
 }
 

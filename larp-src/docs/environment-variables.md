@@ -108,7 +108,7 @@ Set these in `Larp\bin\launch.ps1` (or in your shell before running `larp.exe ru
 | `LARP_SKIP_STATIC_SAMPLER_PSO_BLOBS` | `1` | unset (off) | Windows NVIDIA diagnostic override: rebuilds compute pipelines with static samplers without reading or writing their PSO blobs. Normally leave off so the fixed sampler order can reuse their cached pipelines. |
 | `LARP_PIPELINE_DROP_GRACE_MS` | `<ms>` | `2500` | With `LARP_PIPELINE_WAIT_MS`: for this long after a pipeline's first dropped draw, its draws keep being dropped (the object appears a moment later) instead of the frame freezing until the driver has compiled it; after that they wait for it, so one-time draws are not lost (#335). `0` restores v1.1.6, where the second draw already waited the whole compile (0.2–2 s hitches while driving). |
 | `LARP_LANGUAGE` | `auto`, `en`, `de`, `fr`, `es`, `pl`, `pt-BR`, `tr`, `zh-CN`, `zh-TW` | `auto` (OS UI) | UI/overlay/CLI language (also switchable live in the `F10` menu or via `--lang`). |
-| `LARP_DSTORAGE_WORKERS` | `<1..64>` | logical cores | Worker thread count for DirectStorage decompression. |
+| `LARP_DSTORAGE_WORKERS` | `<1..64>` | topology and RAM | Overrides DirectStorage decompression worker count. The default caps the topology-selected pool by installed RAM (e.g. at most four workers on a 16 GiB PC). |
 | `LARP_DSTORAGE_STAGING_MB` | `<16..512>` | `32` | DirectStorage staging buffer size in MiB for fast NVMe drives. |
 | `LARP_STACKS_AT_KILL` | `0`, `1` | `0` | `1` prints every thread's stack when the title's 30 s watchdog kills the run (write to address 0, `+0x23cf683`), to name what the frame loop was stuck in. |
 | `LARP_TITLE_WATCHDOG` | `0` | unset (left alone) | `0` tells the title's 30 s watchdog to quit (1.0.2.1 only), so a long stall is not ended as a crash at `+0x23cf683`. A real hang then stays a hang. |
@@ -133,8 +133,8 @@ Set these in `Larp\bin\launch.ps1` (or in your shell before running `larp.exe ru
 | `LARP_D3D12_ADAPTER` | `<index>` or `<name>` | auto discrete | Picks a specific DXGI adapter by index or substring (defaults to discrete GPU over integrated on multi-GPU laptops). |
 | `LARP_HOST_MAX_WAVE` | `32`, `64` | auto | Overrides host maximum wave size detected per GPU vendor; paired with AMD shader lowering switches (`LARP_BVH_FENCES`, `LARP_JOIN_EDGES`, `LARP_LOOP_EXIT`, `LARP_MAD64_CARRY_DWORDS`, default on for AMD Windows). |
 | `LARP_RT_FAST_TRACE` | `0`, `1`, `2` | `0` | Opt-in ray tracing acceleration structure `PREFER_FAST_TRACE` build flag mode. |
-| `LARP_DRIVER_CACHE_TRIM` | `0`, `1` | `1` | Unlocks NVIDIA DXCache `.nvph` mapped views from the working set to save system RAM (`VirtualUnlock`). |
-| `LARP_DRIVER_CACHE_PRESSURE_MB` | `<MB>` | `3072` | Repeat the NVIDIA driver-cache trim when available system memory is below this threshold. `0` disables repeat pressure trims; newly mapped views still get trimmed. |
+| `LARP_DRIVER_CACHE_TRIM` | `<seconds>`, `0` | `60` | Time between scans for NVIDIA DXCache mapped views, trimmed from the working set to save system RAM. `0` disables it. |
+| `LARP_DRIVER_CACHE_PRESSURE_MB` | `<MB>` | `0` | `0` limits NVIDIA driver-cache scans to the first five checks. A positive threshold keeps scans running and repeats trims below that much free system memory. |
 | `LARP_THREADS_AUTO` | `0`, `1` | `1` | Affinity/topology-aware sizing for `larp-wide`, `dstorage`, `pipelines`, and `recording` thread pools (`0` restores legacy flat core counts). |
 | `LARP_RECORD_SIDE` | `0`, `1` | off | Experiments with priority and fast-core placement for game rendering and recording threads on hybrid CPUs. |
 | `LARP_SEND_AS_PREPARED` | `0`, `1` | off | Submits eligible groups as they finish preparation. Disabled when the staged VRAM address table is active. |

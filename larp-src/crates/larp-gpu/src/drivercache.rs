@@ -18,17 +18,11 @@
 //! stays where it is. A thread of its own looks every [`every`] seconds (the
 //! driver maps one of its files only once loading is under way).
 //!
-//! The looks go on for the whole session, not the first [`LOOKS`] only: the
-//! driver maps another of its files when it first compiles a pipeline with
-//! no blob, which can be half an hour in (larp-dilih 1.2's N12-long: at 22
-//! minutes the working set grew 1.8 GB in ten seconds), and that view is
-//! taken out once as well. And while the PC has less than
-//! `LARP_DRIVER_CACHE_PRESSURE_MB` available (default [`DEFAULT_LOW_MB`], 0
-//! never), every view is taken out again at each look: those pages are the
-//! cheapest the system can have back (clean, a soft fault if read again),
-//! where left in the working set the system trims the layer's and the
-//! title's own pages beside them and reads them back from the page file.
-//! From larp-dilih 1.2 (RicerBoy).
+//! Stop scanning after [`LOOKS`] by default. In larp-dilih 1.2, recurring
+//! full-process scans and pressure trims could produce periodic stalls.
+//! Set `LARP_DRIVER_CACHE_PRESSURE_MB` to opt into session-long scans:
+//! trim late mappings once, and repeat trims below the specified available
+//! memory threshold. From larp-dilih 1.2 and 1.2.2 (RicerBoy).
 //! `VirtualUnlock` on memory that is not locked takes the pages out. They are
 //! clean pages of a file, never in the page file: they go to the standby
 //! list, still in memory and counted as available, and one read again is a
@@ -45,22 +39,19 @@ const DEFAULT_EVERY: u64 = 60;
 /// Looks after which a view found new is said to be mapped late.
 const LOOKS: u32 = 5;
 const PIECE: usize = 64 << 20;
-/// Available memory under which views are taken out again, in MB.
-const DEFAULT_LOW_MB: u64 = 3072;
-
 /// `LARP_DRIVER_CACHE_PRESSURE_MB`: available MB under which every view is
-/// taken out again at each look, 0 for never.
+/// taken out again at each look, 0 for startup-only scans.
 fn low_mb() -> u64 {
     std::env::var("LARP_DRIVER_CACHE_PRESSURE_MB")
         .ok()
         .and_then(|v| v.trim().parse().ok())
-        .unwrap_or(DEFAULT_LOW_MB)
+        .unwrap_or(0)
 }
 
 /// Whether the views are taken out again: the PC has under `low_mb`
 /// available (and `low_mb` is not 0).
 fn short_of_memory(available: u64, low_mb: u64) -> bool {
-    low_mb != 0 && available < low_mb << 20
+    low_mb != 0 && available < low_mb.saturating_mul(1 << 20)
 }
 
 /// Seconds between looks, 0 for none.
@@ -98,7 +89,7 @@ fn run(every: u64) {
     let mut done = Vec::new();
     let low_mb = low_mb();
     let mut looks = 0u32;
-    loop {
+    while looks < LOOKS || low_mb != 0 {
         std::thread::sleep(Duration::from_secs(every));
         looks = looks.saturating_add(1);
         let found = find();
