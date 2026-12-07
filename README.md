@@ -20,6 +20,8 @@ Download prebuilt zips from **[Releases (`v1.5.1`)](https://github.com/Delusiona
 | **`DelusionFix.zip`** | **10 GB+ GPUs** | Full runtime with resolution left at the game's default, including 12 GB alias-pool sharing, shader warmup, upscaler support and controller fixes. Bundles `LarpGpuFixer.exe`. |
 | **`LarpGpuFixer.exe`** | Quick standalone GPU / launch repair | Same tool bundled inside both zips. Diagnoses `-1073740791` / `0x887A0004`, forces Windows High-Performance GPU (fixes Intel iGPU crashes on laptops), verifies `bin\` files, and applies NVIDIA shader heap settings. |
 
+`.\build.ps1 -NativeCpu` builds a local test package tuned for the build machine's CPU. Use the default build command for packages that need to run on other CPUs.
+
 ---
 
 ## Requirements

@@ -1154,11 +1154,20 @@ impl Presenting {
                 }
                 if !whole || !pictures.over.is_empty() {
                     to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
-                    if !whole {
-                        crate::planes::record(host, list, &back, size, format, source, DXGI_FORMAT(pictures.made_for.2), false);
-                    }
-                    for (plane, viewed) in &pictures.over {
-                        crate::planes::record(host, list, &back, size, format, plane, *viewed, true);
+                    let viewed = DXGI_FORMAT(pictures.made_for.2);
+                    let composed = !whole && match &pictures.over[..] {
+                        [(ui, ui_format)] => crate::planes::record_composite(
+                            host, list, &back, size, format, (source, viewed), (ui, *ui_format),
+                        ),
+                        _ => false,
+                    };
+                    if !composed {
+                        if !whole {
+                            crate::planes::record(host, list, &back, size, format, source, viewed, false);
+                        }
+                        for (plane, viewed) in &pictures.over {
+                            crate::planes::record(host, list, &back, size, format, plane, *viewed, true);
+                        }
                     }
                 }
                 if crate::overlay::shown() {
@@ -1650,10 +1659,7 @@ pub(crate) fn present(
     let now = Instant::now();
     if let Some(last) = p.last.replace(now) {
         p.step = now.duration_since(last);
-        // Half the last step and half the one before: one long frame does
-        // not double the next frame's steps.
-        let step = clamp_step(p.step);
-        p.interval = (p.interval + step) / 2;
+        p.interval = smooth_step(p.interval, p.step);
     }
     let inputs = held(&SUBMITTED).take();
     // Why this frame is presented as it is, if it is.
@@ -1752,7 +1758,7 @@ pub(crate) fn present(
     // Why the generation failed, if it did.
     let mut failure: Option<String> = None;
     let swap_chain = p.swap_chain.as_raw();
-    let frame_ms = p.step.as_secs_f32() * 1000.0;
+    let frame_ms = clamp_step(p.step).as_secs_f32() * 1000.0;
     // The colour without the interface is only wanted where the interface is no
     // plane of the present ([`crate::hudless`]).
     let hudless = if over.is_empty() { hudless } else { None };
@@ -2054,9 +2060,13 @@ fn pace_from_made() -> bool {
     *ON.get_or_init(|| std::env::var("LARP_FG_PACE_MADE").map_or(true, |v| v.trim() != "0"))
 }
 
-/// Clamps a measured title frame step before smoothing into `Presenting::interval`.
+/// Bounds the measured interval for pacing and the FSR optical-flow input.
 fn clamp_step(step: Duration) -> Duration {
-    step.clamp(Duration::from_millis(4), Duration::from_millis(160))
+    step.clamp(Duration::from_millis(8), Duration::from_millis(67))
+}
+
+fn smooth_step(previous: Duration, measured: Duration) -> Duration {
+    (clamp_step(previous) * 3 + clamp_step(measured)) / 4
 }
 
 /// Maximum fence-wait / schedule-shift budget for `pacer()`'s anchor.
@@ -2109,7 +2119,18 @@ fn pacer() {
             Some(at) => {
                 let now = Instant::now();
                 if at > now {
-                    WAITING.wait_timeout(presenting, at - now).unwrap_or_else(|e| e.into_inner()).0
+                    let left = at - now;
+                    const SPIN_LEAD: Duration = Duration::from_micros(250);
+                    if left > SPIN_LEAD {
+                        WAITING.wait_timeout(presenting, left - SPIN_LEAD).unwrap_or_else(|e| e.into_inner()).0
+                    } else {
+                        drop(presenting);
+                        while Instant::now() < at {
+                            std::hint::spin_loop();
+                        }
+                        // The producer may have changed the queue while we spun.
+                        held(&PRESENTING)
+                    }
                 } else {
                     if let Some(p) = presenting.as_mut()
                         && let Some((shown, skipped)) = take_due(&mut p.waiting, now)
@@ -2328,11 +2349,14 @@ mod pacing_tests {
 
     #[test]
     fn clamp_step_bounds_low_fps_and_spikes() {
-        assert_eq!(clamp_step(Duration::from_millis(1)), Duration::from_millis(4));
+        assert_eq!(clamp_step(Duration::from_millis(1)), Duration::from_millis(8));
         assert_eq!(clamp_step(Duration::from_micros(33_333)), Duration::from_micros(33_333));
         assert_eq!(clamp_step(Duration::from_micros(66_667)), Duration::from_micros(66_667));
-        assert_eq!(clamp_step(Duration::from_millis(120)), Duration::from_millis(120));
-        assert_eq!(clamp_step(Duration::from_millis(250)), Duration::from_millis(160));
+        assert_eq!(clamp_step(Duration::from_millis(250)), Duration::from_millis(67));
+        assert_eq!(
+            super::smooth_step(Duration::from_millis(24), Duration::from_millis(40)),
+            Duration::from_millis(28)
+        );
     }
 
     #[test]

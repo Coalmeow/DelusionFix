@@ -361,6 +361,17 @@ fn valid(desc: &StreamDesc) -> bool {
     shape && (options & STEREO_OPTIONS == 0 || channels == 2)
 }
 
+fn convolution_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("LARP_DSP_CONVOLUTION").map_or(true, |value| value.trim() != "0");
+        if !on {
+            tracing::info!("audio DSP: convolution reverb disabled (LARP_DSP_CONVOLUTION=0)");
+        }
+        on
+    })
+}
+
 pub extern "system" fn XDspActivate(
     dsp: *mut Dsp,
     desc: *const StreamDesc,
@@ -405,7 +416,7 @@ pub extern "system" fn XDspActivate(
             reserved: 0,
             result: S_OK,
         }),
-        convolution: ConvolutionState::from_desc(desc),
+        convolution: if kind == CONVOLUTION && convolution_enabled() { ConvolutionState::from_desc(desc) } else { None },
     });
     // SAFETY: checked non-null.
     unsafe {

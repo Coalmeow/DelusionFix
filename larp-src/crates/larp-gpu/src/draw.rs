@@ -1662,6 +1662,23 @@ struct Span {
 }
 
 impl Picks {
+    fn same(before: Option<&Picked>, now: Option<&Picked>) -> bool {
+        match (before, now) {
+            (None, None) => true,
+            (Some(before), Some(now)) => {
+                before.entry == now.entry && before.watch == now.watch
+                    && match (&before.copy, &now.copy) {
+                        (None, None) => true,
+                        (Some((a, from, to)), Some((b, new_from, new_to))) => {
+                            std::sync::Arc::ptr_eq(a, b) && from == new_from && to == new_to
+                        }
+                        _ => false,
+                    }
+            }
+            _ => false,
+        }
+    }
+
     fn take(&mut self, slot: u32) -> Option<Picked> {
         let was = self.slots.remove(&slot)?;
         if let Some(entry) = was.entry {
@@ -3626,7 +3643,7 @@ impl State {
         static GONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         let mut alive = !GONE.load(Ordering::Relaxed) && crate::descriptor::host::device_removed().is_none();
         for (n, &index) in slots.iter().enumerate() {
-            let _before = picks.take(index);
+            let before = picks.slots.get(&index);
             // For a slot of the sweep's share: whether the title wrote it
             // since the pass began, and the counts now. Taken before the
             // look, which may make a copy itself.
@@ -3669,20 +3686,19 @@ impl State {
             };
             #[cfg(feature = "diagnostics")]
             if let Some((written, seq_then, ended_then)) = swept
-                && let before = &_before
-                && let Some(what) = Picks::unheard(before.as_ref(), view.is_some(), now.as_ref())
+                && let Some(what) = Picks::unheard(before, view.is_some(), now.as_ref())
                 && !written
             {
                 // Named since the pass began, for the next pass: by a
                 // change of the copies of its memory, or by a release that
                 // ended its view. (A log that lost some counts as naming.)
-                let watches = [before.as_ref().map(|p| p.watch), now.as_ref().map(|p| p.watch)];
+                let watches = [before.map(|p| p.watch), now.as_ref().map(|p| p.watch)];
                 let changed = crate::descriptor::stage::changes_in(seq, seq_then).is_none_or(|told| {
                     let told = joined(told);
                     watches.iter().flatten().any(|watch| meets(&told, *watch))
                 });
                 let released = crate::descriptor::ended_in(ended, ended_then).is_none_or(|gone| {
-                    before.as_ref().and_then(|p| p.entry).is_some_and(|entry| gone.contains(&entry))
+                    before.and_then(|p| p.entry).is_some_and(|entry| gone.contains(&entry))
                 });
                 if !changed && !released {
                     HEAP_SWEEP_FOUND[what].fetch_add(1, Ordering::Relaxed);
@@ -3709,6 +3725,10 @@ impl State {
                     }
                 }
             }
+            if Picks::same(before, now.as_ref()) {
+                continue;
+            }
+            picks.take(index);
             if let Some(now) = now {
                 picks.put(index, now);
             }

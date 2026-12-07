@@ -3,18 +3,23 @@
 # without requiring a separate release.zip download.
 param(
     [string]$OutDir = "$PSScriptRoot\dist",
-    [switch]$SkipGpuFixer
+    [switch]$SkipGpuFixer,
+    [switch]$NativeCpu
 )
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $src = Join-Path $root 'larp-src'
 $tpl = Join-Path $root 'template'
 $bin = Join-Path $OutDir 'bin'
+$cargoConfig = @()
+if ($NativeCpu) {
+    $cargoConfig = @('--config', "build.rustflags=['-C','target-cpu=native']")
+}
 
 Write-Host '=== Building larp.exe + replacement shaders ==='
 Push-Location $src
 try {
-    cargo build --release -p larp
+    cargo @cargoConfig build --locked --release -p larp
     if ($LASTEXITCODE -ne 0) { throw "cargo build -p larp failed ($LASTEXITCODE)" }
 } finally {
     Pop-Location
@@ -26,7 +31,7 @@ if (-not $SkipGpuFixer) {
         Write-Host '=== Building LarpGpuFixer.exe ==='
         Push-Location $fixerDir
         try {
-            cargo build --release
+            cargo @cargoConfig build --locked --release
             if ($LASTEXITCODE -ne 0) { throw "cargo build larp-gpu-fixer failed ($LASTEXITCODE)" }
         } finally {
             Pop-Location
@@ -69,7 +74,9 @@ if (Test-Path -LiteralPath $shaderSrc) {
 
 Copy-Item -LiteralPath (Join-Path $src 'LICENSE') -Destination (Join-Path $OutDir 'LICENSE') -Force
 $stamp = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
-"DelusionFix (larp.exe) built locally from source on $stamp" | Set-Content -LiteralPath (Join-Path $OutDir 'BUILD.txt') -Encoding UTF8
+$cpu = if ($NativeCpu) { 'native (build machine instruction set)' } else { 'portable' }
+@("DelusionFix (larp.exe) built locally from source on $stamp", "CPU code generation: $cpu") |
+    Set-Content -LiteralPath (Join-Path $OutDir 'BUILD.txt') -Encoding UTF8
 
 Write-Host ''
 Write-Host "Staged ready-to-run build at: $OutDir"

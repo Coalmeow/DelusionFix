@@ -6,7 +6,7 @@
 //! in the timing run every submission is waited for, so CPU and GPU never
 //! overlap there.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use windows::Win32::Devices::Display::{
@@ -26,6 +26,8 @@ use windows::core::{Interface, PCWSTR, w};
 use crate::askwhy::{Ask, Who};
 use crate::hostmem::Pool;
 use crate::pipeline::{WindowsIdentity, set_windows_identity};
+
+mod heap_copies;
 
 /// Resource states without the console's own bits (compression hints from
 /// bit 25 up), which the host rejects.
@@ -205,6 +207,10 @@ static COPY_COUNTS: [std::sync::atomic::AtomicU64; 2 * COPY_CLASSES + 2] =
 const COPY_LIST_COUNT: usize = 2 * COPY_CLASSES;
 const COPY_SIGNAL_COUNT: usize = 2 * COPY_CLASSES + 1;
 
+static COPY_PLAN_NS: AtomicU64 = AtomicU64::new(0);
+static COPY_SEND_NS: AtomicU64 = AtomicU64::new(0);
+static COPY_REQUESTS: AtomicU64 = AtomicU64::new(0);
+
 /// What a copy on the copy queue carries (for the counts only).
 #[derive(Clone, Copy)]
 #[repr(usize)]
@@ -238,6 +244,7 @@ pub(crate) struct CopyUp {
 /// touch joined.
 /// Borrowed equivalent of [`CopyUp`] so callers can submit without cloning
 /// `ID3D12Resource` COM pointers per copy.
+#[derive(Clone, Copy)]
 pub(crate) struct CopyRef<'a> {
     pub(crate) class: CopyClass,
     pub(crate) to: &'a ID3D12Resource,
@@ -290,6 +297,31 @@ fn copy_runs(copies: &[CopyRef<'_>]) -> Vec<Vec<usize>> {
         let c = &copies[i];
         (c.to.as_raw() as usize, c.at, c.len)
     })
+}
+
+/// The fed heap uses one destination, disjoint from the other copies in this
+/// batch. No list can see an intermediate write within the batch.
+fn compact_heap_copies<'a>(copies: &[CopyRef<'a>], heap_start: usize) -> Option<Vec<CopyRef<'a>>> {
+    let (other, heap) = copies.split_at(heap_start);
+    let target = heap.first()?.to.as_raw();
+    if other.iter().any(|copy| copy.to.as_raw() == target)
+        || heap.iter().any(|copy| copy.to.as_raw() != target || copy.offset.checked_add(copy.len).is_none())
+    {
+        return None;
+    }
+    let chunks = heap_copies::plan(heap.len(), |i| (heap[i].at, heap[i].len))?;
+    let mut compacted = Vec::with_capacity(other.len() + chunks.len());
+    compacted.extend_from_slice(other);
+    compacted.extend(chunks.into_iter().map(|chunk| {
+        let copy = heap[chunk.copy];
+        CopyRef {
+            at: copy.at + chunk.skip,
+            offset: copy.offset + chunk.skip,
+            len: chunk.len,
+            ..copy
+        }
+    }));
+    Some(compacted)
 }
 
 #[derive(Default)]
@@ -580,8 +612,20 @@ pub(crate) fn copy_line(frames: f64) {
         return;
     }
     let n = |v: u64| v as f64 / frames;
-    let mb = |v: u64| v as f64 / 1e6 / frames;
-    let class = |k: CopyClass| (n(c[2 * k as usize]), mb(c[2 * k as usize + 1]));
+    let millions = |v: u64| v as f64 / 1e6 / frames;
+    let class = |k: CopyClass| (n(c[2 * k as usize]), millions(c[2 * k as usize + 1]));
+    if crate::perf_flags::copy_timings() {
+        let planned = millions(COPY_PLAN_NS.swap(0, Ordering::Relaxed));
+        let sent = millions(COPY_SEND_NS.swap(0, Ordering::Relaxed));
+        let requested = n(COPY_REQUESTS.swap(0, Ordering::Relaxed));
+        let recorded = n(c[..COPY_LIST_COUNT].iter().step_by(2).sum());
+        tracing::info!(
+            "copy queue CPU per frame: {planned:.3} ms planning, {sent:.3} ms total planning and submission; \
+             {requested:.1} copies requested, {recorded:.1} recorded, {:.1} lists, {:.3} MB uploaded",
+            n(c[COPY_LIST_COUNT]),
+            millions(c[1..COPY_LIST_COUNT].iter().step_by(2).sum()),
+        );
+    }
     let [h, o, t, w] = [CopyClass::Heap, CopyClass::Object, CopyClass::Taken, CopyClass::Pieces].map(class);
     tracing::debug!(
         "the copy queue per frame: copies sent (MB) of the fed graphics heap {:.1} ({:.2}), of buffer objects {:.1} \
@@ -5189,16 +5233,8 @@ fn plan_card_order(runs: &[&HostList]) {
     let mut plan: FastMap<usize, Planned> = PLANNED.with(|p| std::mem::take(&mut *p.borrow_mut()));
     // The buffers the card copies read and write: one list does them all,
     // and a buffer is not both (each stays in one state there).
-    let mut reads: Vec<usize> = Vec::new();
-    let mut writes: Vec<usize> = Vec::new();
-    fn take(reads: &mut Vec<usize>, writes: &mut Vec<usize>, from: &[usize], to: usize) -> bool {
-        if from.iter().any(|f| writes.contains(f) || *f == to) || reads.contains(&to) {
-            return false;
-        }
-        reads.extend(from.iter().copied());
-        writes.push(to);
-        true
-    }
+    let mut reads: FastSet<usize> = FastSet::default();
+    let mut writes: FastSet<usize> = FastSet::default();
     for (n, t) in items.iter().enumerate() {
         match t.kind {
             1 if fill_late() => {
@@ -5289,13 +5325,13 @@ fn plan_card_order(runs: &[&HostList]) {
                     }
                     // One list does the card copies: the source is read
                     // there, each destination written, none both.
-                    let tos: Vec<usize> = std::iter::once(key(&dest)).chain(extra.iter().map(|e| key(&e.0))).collect();
-                    if tos.iter().any(|&to| to == key(&source) || reads.contains(&to)) || writes.contains(&key(&source)) {
+                    let from = key(&source);
+                    let destinations = || std::iter::once(key(&dest)).chain(extra.iter().map(|e| key(&e.0)));
+                    if writes.contains(&from) || destinations().any(|to| to == from || reads.contains(&to)) {
                         return Err("its copies meet another card copy of the list");
                     }
-                    for &to in &tos {
-                        take(&mut reads, &mut writes, &[key(&source)], to);
-                    }
+                    reads.insert(from);
+                    writes.extend(destinations());
                     Ok(Planned::Copy(source, dest, src, len, extra))
                 })();
                 #[cfg(feature = "diagnostics")]
@@ -5324,7 +5360,6 @@ fn plan_card_order(runs: &[&HostList]) {
                     // closed to its refreshes until this flight lands, so the
                     // CPU writes nothing there that the card copy wrote.
                     let mut pieces = Vec::new();
-                    let mut sources = Vec::new();
                     for &(o, a, b) in by_copy.iter().filter(|&&(o, a, b)| o != mine && a < to && from < b) {
                         let (a, b) = (a.max(from), b.min(to));
                         if o == 0 {
@@ -5340,12 +5375,14 @@ fn plan_card_order(runs: &[&HostList]) {
                         if shaders_write(mine, usize::MAX, a, b) {
                             return Err("its own shaders write those bytes in this submission");
                         }
-                        sources.push(o);
                         pieces.push((source, a, b));
                     }
-                    if !take(&mut reads, &mut writes, &sources, mine) {
+                    let sources = || pieces.iter().map(|piece| key(&piece.0));
+                    if reads.contains(&mine) || sources().any(|from| from == mine || writes.contains(&from)) {
                         return Err("its copies meet another card copy of the list");
                     }
+                    reads.extend(sources());
+                    writes.insert(mine);
                     Ok(Planned::Refresh(pieces))
                 })();
                 #[cfg(feature = "diagnostics")]
@@ -6796,6 +6833,7 @@ impl Host {
                     len: send.len,
                 });
             }
+            let heap_start = copies.len();
             if let Some((ref queued, ref buffer)) = heap {
                 for q in queued {
                     copies.push(CopyRef {
@@ -6808,7 +6846,7 @@ impl Host {
                     });
                 }
             }
-            self.copy_send_refs(number, &copies);
+            self.copy_send_refs(number, &copies, heap_start);
             drop(copies);
             if !pieces.is_empty() {
                 crate::pieces::sent(&pieces);
@@ -7023,16 +7061,44 @@ impl Host {
                 len: c.len,
             })
             .collect();
-        self.copy_send_refs(number, &refs);
+        self.copy_send_refs(number, &refs, refs.len());
     }
 
-    pub(crate) fn copy_send_refs(&self, number: u64, copies: &[CopyRef<'_>]) {
+    fn copy_send_refs(&self, number: u64, copies: &[CopyRef<'_>], heap_start: usize) {
         let _zone = larp_tracy::zone!("copy_send");
-        if copies.is_empty() {
+        let requested = copies.len();
+        if requested == 0 {
             return;
         }
+        let start = crate::perf_flags::copy_timings().then(std::time::Instant::now);
         let opt = crate::perf_flags::opt_copy_batch();
-        let mut runs = copy_runs(copies);
+        let compacted = if requested - heap_start > 1 && crate::perf_flags::heap_copy_compact() {
+            compact_heap_copies(copies, heap_start)
+        } else {
+            None
+        };
+        let (copies, runs) = if let Some(compacted) = &compacted {
+            // The disjoint heap chunks can all go in the first run, even if
+            // other uploads in this batch still overlap each other.
+            let mut runs = copy_runs(&compacted[..heap_start]);
+            if runs.is_empty() {
+                runs.push(Vec::new());
+            }
+            runs[0].extend(heap_start..compacted.len());
+            (compacted.as_slice(), runs)
+        } else {
+            (copies, copy_runs(copies))
+        };
+        let planned = start.map(|start| start.elapsed());
+        self.send_copy_runs(number, copies, runs, opt);
+        if let Some((start, planned)) = start.zip(planned) {
+            COPY_PLAN_NS.fetch_add(planned.as_nanos() as u64, Ordering::Relaxed);
+            COPY_SEND_NS.fetch_add(start.elapsed().as_nanos() as u64, Ordering::Relaxed);
+            COPY_REQUESTS.fetch_add(requested as u64, Ordering::Relaxed);
+        }
+    }
+
+    fn send_copy_runs(&self, number: u64, copies: &[CopyRef<'_>], mut runs: Vec<Vec<usize>>, opt: bool) {
         if runs.is_empty() {
             return;
         }
@@ -7807,36 +7873,31 @@ impl Host {
         use std::sync::Arc;
         // The ranges this submission's shaders may write, per copy.
         let mut declared: Vec<(Arc<crate::shadow::Shadow>, Vec<(usize, usize)>)> = Vec::new();
+        let mut by_copy: FastMap<usize, usize> = FastMap::default();
+        let mut declare = |shadow: &Arc<crate::shadow::Shadow>, address: usize, len: usize| {
+            if !shadow.carded() {
+                return;
+            }
+            let index = *by_copy.entry(Arc::as_ptr(shadow) as usize).or_insert_with(|| {
+                let index = declared.len();
+                declared.push((shadow.clone(), Vec::new()));
+                index
+            });
+            let range = (address, address + len);
+            let ranges = &mut declared[index].1;
+            if !ranges.contains(&range) {
+                ranges.push(range);
+            }
+        };
         for list in runs {
             for step in &list.deferred().copies {
-                if let Step::GpuWrite(shadow, address, len) = step
-                    && shadow.carded()
-                {
-                    let range = (*address, *address + *len);
-                    match declared.iter_mut().find(|(s, _)| Arc::ptr_eq(s, shadow)) {
-                        Some((_, ranges)) => {
-                            if !ranges.contains(&range) {
-                                ranges.push(range);
-                            }
-                        }
-                        None => declared.push((shadow.clone(), vec![range])),
-                    }
+                if let Step::GpuWrite(shadow, address, len) = step {
+                    declare(shadow, *address, *len);
                 }
             }
             // What the list's card copies write ([`copy_late`]).
             for (shadow, address, len) in list.card_declared.lock().unwrap_or_else(|e| e.into_inner()).iter() {
-                if !shadow.carded() {
-                    continue;
-                }
-                let range = (*address, *address + *len);
-                match declared.iter_mut().find(|(s, _)| Arc::ptr_eq(s, shadow)) {
-                    Some((_, ranges)) => {
-                        if !ranges.contains(&range) {
-                            ranges.push(range);
-                        }
-                    }
-                    None => declared.push((shadow.clone(), vec![range])),
-                }
+                declare(shadow, *address, *len);
             }
         }
         // The compute flights in the air the sends below go behind
@@ -7845,15 +7906,17 @@ impl Host {
         // the queue is held, which the line's lock must not be taken under.
         let air = self
             .flights(crate::queues::COMPUTE, 0, |flights, waited| {
-                let live: Vec<_> = flights.iter().filter(|f| f.0 > waited).collect();
-                let latest = live.last()?.0;
+                let latest = flights.iter().rfind(|f| f.0 > waited)?.0;
                 let mut named: Option<FastSet<usize>> = Some(FastSet::default());
-                for (_, t) in &live {
+                for (_, t) in flights.iter().filter(|f| f.0 > waited) {
                     match (t, named.as_mut()) {
                         (Some(t), Some(n)) => n.extend(
                             t.held.iter().chain(t.reads.keys()).chain(t.writes.keys()).chain(t.steps.keys()).chain(t.card.iter()).copied(),
                         ),
-                        _ => named = None,
+                        _ => {
+                            named = None;
+                            break;
+                        }
                     }
                 }
                 Some((latest, named))
@@ -8562,7 +8625,7 @@ impl Host {
                     return false;
                 }
                 // Pieces (copy, number) the compare flagged, with their ticket.
-                let mut tickets: std::collections::HashMap<(usize, u32), u32> = std::collections::HashMap::new();
+                let mut tickets: FastMap<(usize, u32), u32> = FastMap::default();
                 let mut flags: Vec<(usize, u32, bool)> = Vec::new();
                 for r in &plan.ranges {
                     let copy = Arc::as_ptr(&r.shadow) as usize;
@@ -9661,17 +9724,19 @@ impl Host {
         let mut ends: Vec<usize> = Vec::new();
         let mut groups_of: Vec<usize> = Vec::with_capacity(runs.len());
         let any_waits = PLANNED.with(|p| p.borrow().values().any(|v| matches!(v, Planned::Wait(..))));
+        let mut waits = Vec::new();
         for (i, list) in runs.iter().enumerate() {
             crate::submitzones::to(crate::submitzones::Place::Steps);
             // Fills of this list to be done on the CPU once the flights
             // that write their bytes have landed ([`fill_late`]): waited
             // for here, with no list's steps under way.
             if any_waits {
-                let waits: Vec<(usize, usize)> = PLANNED.with(|p| {
-                    p.borrow().values().filter_map(|v| match v {
+                waits.clear();
+                PLANNED.with(|p| {
+                    waits.extend(p.borrow().values().filter_map(|v| match v {
                         &Planned::Wait(l, a, b) if l == i => Some((a, b)),
                         _ => None,
-                    }).collect()
+                    }));
                 });
                 if !waits.is_empty() {
                     let met = |line: &Line| waits.iter().any(|&(a, b)| touches(&line.written, a, b));
@@ -9867,29 +9932,21 @@ impl Host {
             };
             let back = declared_writes(runs);
             let closed = closed_ranges(runs);
-            let backs: Vec<(usize, usize)> = runs
-                .iter()
-                .flat_map(|l| {
-                    l.deferred()
-                        .backs
-                        .iter()
-                        .filter(|&&(_, _, [row, rows, _])| row > 0 && rows > 0)
-                        .map(|&(_, at, [row, rows, pitch])| {
-                            let span = rows.saturating_sub(1).saturating_mul(pitch).saturating_add(row);
-                            (at, at.saturating_add(span))
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .collect();
-            // Each write counts from the signal behind its list's group.
-            let writes = runs
-                .iter()
-                .zip(&groups_of)
-                .flat_map(|(l, &group)| {
-                    let mark = marks.get(group).copied().unwrap_or(fence);
-                    l.deferred().writes.iter().map(|&(at, what, bytes)| (at, what, bytes, mark)).collect::<Vec<_>>()
-                })
-                .collect();
+            let mut backs = Vec::new();
+            let mut writes = Vec::new();
+            for (list, &group) in runs.iter().zip(&groups_of) {
+                let deferred = list.deferred();
+                backs.extend(deferred.backs.iter().filter_map(|&(_, at, [row, rows, pitch])| {
+                    if row == 0 || rows == 0 {
+                        return None;
+                    }
+                    let span = rows.saturating_sub(1).saturating_mul(pitch).saturating_add(row);
+                    Some((at, at.saturating_add(span)))
+                }));
+                // Each write counts from the signal behind its list's group.
+                let mark = marks.get(group).copied().unwrap_or(fence);
+                writes.extend(deferred.writes.iter().map(|&(at, what, bytes)| (at, what, bytes, mark)));
+            }
             SUBMISSION_US[0].fetch_add((prepared - started).saturating_sub(settled).as_micros() as u64, Ordering::Relaxed);
             submitting(0, 0);
             #[cfg(feature = "diagnostics")]
@@ -13562,11 +13619,19 @@ impl Host {
             }
             if drawn {
                 to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
-                if !whole {
-                    crate::planes::record(self, list, &back, [width, height], format, texture, format, false);
-                }
-                for plane in &over {
-                    crate::planes::record(self, list, &back, [width, height], format, &plane.0.texture, plane.1, true);
+                let composed = !whole && match &over[..] {
+                    [(ui, viewed, _, _)] => crate::planes::record_composite(
+                        self, list, &back, [width, height], format, (texture, format), (&ui.texture, *viewed),
+                    ),
+                    _ => false,
+                };
+                if !composed {
+                    if !whole {
+                        crate::planes::record(self, list, &back, [width, height], format, texture, format, false);
+                    }
+                    for (plane, viewed, _, _) in &over {
+                        crate::planes::record(self, list, &back, [width, height], format, &plane.texture, *viewed, true);
+                    }
                 }
             }
             let capture = crate::capture::wanted(frame)
