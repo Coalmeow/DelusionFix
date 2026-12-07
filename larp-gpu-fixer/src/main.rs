@@ -281,8 +281,27 @@ fn run_elevated(exe: &Path, args: &[&str]) -> Result<i32, String> {
     Ok(status.code().unwrap_or(1))
 }
 
+fn configured_shader_heap(status: &str, exe: &str) -> Option<u32> {
+    status.lines().find_map(|line| {
+        let (name, profile) = line.split_once(": profile ")?;
+        if !name.eq_ignore_ascii_case(exe) {
+            return None;
+        }
+        let (_, value) = profile.rsplit_once(", shader heap ")?;
+        let (mb, _) = value.split_once(" MiB")?;
+        mb.parse::<u32>().ok().filter(|&mb| mb > 512)
+    })
+}
+
 fn apply_nvidia_shader_heap(larp_exe: &Path) {
     println!("\n[4/4] Checking NVIDIA shader heap profile...");
+    if let (Some(exe), Ok(status)) = (larp_exe.file_name().and_then(|n| n.to_str()), try_run_nv_cmd(larp_exe, &["nv-profile"]))
+        && status.status.success()
+        && let Some(mb) = configured_shader_heap(&String::from_utf8_lossy(&status.stdout), exe)
+    {
+        println!("  [OK] Keeping the existing {mb} MiB NVIDIA shader heap for {exe}.");
+        return;
+    }
     // Try `nv-profile --mb 2048` (community forks) first, then `nvprofile` (upstream larp).
     for candidate in [&["nv-profile", "--mb", "2048"][..], &["nvprofile"][..]] {
         match try_run_nv_cmd(larp_exe, candidate) {
@@ -482,6 +501,16 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shader_heap_check_keeps_a_tuned_value_for_the_actual_launcher() {
+        let status = "another.exe: profile \"Other\", shader heap 2048 MiB (0x80000000)\n\
+                      larp.exe: profile \"Larp\", shader heap 1024 MiB (0x40000000)";
+        assert_eq!(configured_shader_heap(status, "LARP.EXE"), Some(1024));
+        assert_eq!(configured_shader_heap(status, "larp-switch.exe"), None);
+        assert_eq!(configured_shader_heap("larp.exe: profile \"Larp\", shader heap 512 MiB (0x20000000)", "larp.exe"), None);
+        assert_eq!(configured_shader_heap("larp.exe: in no profile, shader heap not set (the driver's 512 MiB)", "larp.exe"), None);
+    }
 
     #[test]
     fn gpu_preference_strings_match_windows_spec() {

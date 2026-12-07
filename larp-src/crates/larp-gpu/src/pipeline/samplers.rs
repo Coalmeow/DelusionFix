@@ -20,7 +20,7 @@
 //! The same idea as Darner's static sampler order (TrustNo1/Darner,
 //! GPL-3.0-or-later) and its Wine version in larpcity/larp #1008.
 
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
 
 use larp_shader::emit::StaticSampler;
 use windows::Win32::Graphics::Direct3D::ID3DBlob;
@@ -60,19 +60,18 @@ const TITLE: [Words; 25] = [
     [0x15, 0x3, 0x3, 0x1, 0x0, 0x1, 0x1, 0x0, 0x0, 0x41400000],
 ];
 
-/// The samplers made, by place, and their root signatures: kept, so that the
-/// driver keeps the places.
-struct Made {
-    samplers: Vec<Words>,
+/// Keep the root signatures alive so the driver keeps their sampler slots.
+struct Primed {
     _roots: Vec<ID3D12RootSignature>,
-    primed: bool,
+    complete: bool,
 }
 
-// SAFETY: D3D12 objects are free-threaded; these are only held.
-unsafe impl Send for Made {}
+// SAFETY: D3D12 objects are free-threaded; these are only held after startup.
+unsafe impl Send for Primed {}
+unsafe impl Sync for Primed {}
 
 /// Set by [`prime`] where the order matters (NVIDIA, native Windows).
-static MADE: OnceLock<Mutex<Made>> = OnceLock::new();
+static PRIMED: OnceLock<Primed> = OnceLock::new();
 
 /// Makes the title's samplers in their order. Called right after the device
 /// is made, before anything else has a static sampler.
@@ -85,56 +84,37 @@ pub(crate) fn prime(device: &ID3D12Device) {
         match root_with(device, w) {
             Ok(root) => roots.push(root),
             Err(e) => {
-                // The places after it would be off: [`places`] then names
-                // every blob for this run alone.
-                tracing::warn!(error = %e, sampler = ?w, "static samplers: one was refused, pipelines with any are not kept");
-                let _ = MADE.set(Mutex::new(Made {
-                    samplers: TITLE[..roots.len()].to_vec(),
-                    _roots: roots,
-                    primed: false,
-                }));
+                tracing::warn!(error = %e, sampler = ?w, "static samplers: initialization incomplete; disk blobs with static samplers are disabled");
+                let _ = PRIMED.set(Primed { _roots: roots, complete: false });
                 return;
             }
         }
     }
     tracing::info!(samplers = roots.len(), "static samplers: made first, in a fixed order (NVIDIA)");
-    let _ = MADE.set(Mutex::new(Made { samplers: TITLE.to_vec(), _roots: roots, primed: true }));
+    let _ = PRIMED.set(Primed { _roots: roots, complete: true });
 }
 
-/// What the name of a blob takes besides its root signature: the places of
-/// its samplers. Empty without samplers and where the order does not matter.
-/// For a sampler not in [`TITLE`] the place is this run's own, and so is the
-/// name: a later run never reads the blob. Call before the root signature is
-/// made.
-pub(crate) fn places(device: &ID3D12Device, samplers: &[StaticSampler]) -> Vec<u8> {
-    let Some(made) = MADE.get().filter(|_| !samplers.is_empty()) else {
-        return Vec::new();
+/// What a disk blob's name takes besides its root signature: the stable
+/// sampler places, empty where they do not matter. `None` means the sampler
+/// order cannot be reproduced on another run, so skip disk caching entirely.
+pub(crate) fn places(samplers: &[StaticSampler]) -> Option<Vec<u8>> {
+    let Some(primed) = PRIMED.get().filter(|_| !samplers.is_empty()) else {
+        return Some(Vec::new());
     };
-    let mut made = made.lock().unwrap_or_else(|e| e.into_inner());
+    primed.complete.then(|| title_places(samplers)).flatten()
+}
+
+fn title_places(samplers: &[StaticSampler]) -> Option<Vec<u8>> {
     let mut name = b"sampler places".to_vec();
     for s in samplers {
         let w = words(s);
-        let place = made.samplers.iter().position(|m| *m == w).unwrap_or_else(|| {
-            tracing::warn!(sampler = ?w, "static samplers: one not in the list, its pipelines are compiled at every start");
-            match root_with(device, &w) {
-                Ok(root) => made._roots.push(root),
-                Err(e) => tracing::warn!(error = %e, "static samplers: refused"),
-            }
-            made.samplers.push(w);
-            made.samplers.len() - 1
-        });
+        let Some(place) = TITLE.iter().position(|known| *known == w) else {
+            tracing::debug!(sampler = ?w, "static samplers: unknown order; skipping disk blob for its pipeline");
+            return None;
+        };
         name.extend((place as u32).to_le_bytes());
-        if !made.primed || TITLE.get(place) != Some(&w) {
-            name.extend(run().to_le_bytes());
-        }
     }
-    name
-}
-
-/// A number of this run's own.
-fn run() -> u128 {
-    static RUN: OnceLock<u128> = OnceLock::new();
-    *RUN.get_or_init(|| std::time::UNIX_EPOCH.elapsed().map_or(0, |t| t.as_nanos()) ^ u128::from(std::process::id()) << 96)
+    Some(name)
 }
 
 fn words(s: &StaticSampler) -> Words {
@@ -205,21 +185,26 @@ mod tests {
         assert_eq!(distinct.len(), TITLE.len());
     }
 
+    #[test]
+    fn unlisted_sampler_disables_the_pipeline_disk_key() {
+        let mut other = TITLE[0];
+        other[4] = 0.25f32.to_bits();
+        assert!(title_places(&[sampler(&TITLE[0]), sampler(&other)]).is_none());
+    }
+
     /// Needs an NVIDIA card: every listed sampler is accepted and has its
-    /// index as its place; one not listed gets a name of this run's own.
+    /// index as its place; a pipeline with an unlisted sampler is uncached.
     #[test]
     #[ignore = "needs an NVIDIA card"]
     fn places_are_the_lists() {
-        let device = &crate::host::host().expect("a device").device;
+        crate::host::host().expect("a device");
         for (i, w) in TITLE.iter().enumerate() {
-            let name = places(device, &[sampler(w)]);
+            let name = places(&[sampler(w)]).expect("stable sampler order");
             assert_eq!(name, [b"sampler places".as_slice(), &(i as u32).to_le_bytes()].concat());
         }
         let mut other = TITLE[0];
         other[4] = 0.25f32.to_bits();
-        let name = places(device, &[sampler(&other)]);
-        assert_eq!(name.len(), 14 + 4 + 16);
-        assert_eq!(name, places(device, &[sampler(&other)]));
-        assert!(places(device, &[]).is_empty());
+        assert!(places(&[sampler(&other)]).is_none());
+        assert_eq!(places(&[]), Some(Vec::new()));
     }
 }

@@ -662,6 +662,7 @@ fn compute_pipeline(
     desc: &D3D12_COMPUTE_PIPELINE_STATE_DESC,
     name: &str,
     has_static_samplers: bool,
+    cache: bool,
 ) -> windows::core::Result<ID3D12PipelineState> {
     static BYPASS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let bypass = has_static_samplers && *BYPASS.get_or_init(|| {
@@ -677,11 +678,7 @@ fn compute_pipeline(
     let create = |cached: Option<&[u8]>| unsafe {
         device.CreateComputePipelineState(&*with_cached(desc, cached, |d, c| d.CachedPSO = c))
     };
-    if bypass {
-        super::blobs::uncached_compute(name, create)
-    } else {
-        super::blobs::pipeline(name, "compute", create)
-    }
+    super::blobs::pipeline(name, "compute", cache && !bypass, create)
 }
 
 /// After the host refused the pipeline of compute program `cs` (`first`): the pipeline
@@ -694,6 +691,7 @@ fn retry_conservative(
     cs: &Shader,
     root: &ID3D12RootSignature,
     root_blob: &[u8],
+    cache: bool,
     first: &windows::core::Error,
 ) -> Option<ID3D12PipelineState> {
     let host = host()?;
@@ -731,7 +729,7 @@ fn retry_conservative(
     let blob = super::blobs::name("compute", root_blob, &[&again.dxil], "conservative");
     let made = match refusal_asked(&cs.hash) {
         Some(true) => Err(windows::core::Error::from(windows::Win32::Foundation::E_INVALIDARG)),
-        _ => compute_pipeline(&host.device, &desc, &blob, !again.static_samplers.is_empty()),
+        _ => compute_pipeline(&host.device, &desc, &blob, !again.static_samplers.is_empty(), cache),
     };
     match made {
         Ok(pso) => {
@@ -845,6 +843,7 @@ impl HostPipeline {
         let mut samplers = Vec::new();
         let mut bound = Vec::new();
         let mut sampler_places = Vec::new();
+        let mut cache = true;
         for &(shader, visibility, quad) in &stages {
             let translated = translation(shader, quad)?;
             let t = &translated.host;
@@ -952,7 +951,11 @@ impl HostPipeline {
                     });
                 }
             }
-            sampler_places.extend(super::samplers::places(&host.device, &t.static_samplers));
+            if let Some(places) = super::samplers::places(&t.static_samplers) {
+                sampler_places.extend(places);
+            } else {
+                cache = false;
+            }
             for (n, s) in t.static_samplers.iter().enumerate() {
                 samplers.push(D3D12_STATIC_SAMPLER_DESC {
                     Filter: D3D12_FILTER(s.filter as i32),
@@ -1003,7 +1006,7 @@ impl HostPipeline {
             // Before the host compiles it: a crash in the driver's compiler
             // leaves this line without the "made" line after it.
             tracing::trace!(?shaders, "host pipeline: creating");
-            let made = compute_pipeline(&host.device, &desc, &name, !samplers.is_empty());
+            let made = compute_pipeline(&host.device, &desc, &name, !samplers.is_empty(), cache);
             // `LARP_REFUSE_PIPELINES`: the refusal of a driver that will not take it, for tests.
             let made = match refusal_asked(&shaders[0].hash) {
                 Some(_) => Err(windows::core::Error::from(windows::Win32::Foundation::E_INVALIDARG)),
@@ -1015,7 +1018,7 @@ impl HostPipeline {
                     super::make::note_graphics_error(&e);
                     tracing::warn!(error = %e, ?shaders, "host pipeline: refused");
                     host.log_messages();
-                    retry_conservative(&shaders[0], &root, &root_blob, &e)?
+                    retry_conservative(&shaders[0], &root, &root_blob, cache, &e)?
                 }
             };
             tracing::trace!(?shaders, "host pipeline: made");
@@ -1094,6 +1097,7 @@ impl HostPipeline {
                     sample_mask,
                     depth_bounds,
                     &name,
+                    cache,
                 )
             });
             let (pso, shared) = match made {
@@ -1194,11 +1198,12 @@ impl HostPipeline {
         let make = |desc: &D3D12_GRAPHICS_PIPELINE_STATE_DESC, name: &str| {
             shadow_pipeline(name, depth_bias.is_some(), || {
                 if depth_bounds {
-                    return graphics_depth_bounds_pipeline(&host.device, &root, desc, g.depth1(), name);
+                    return graphics_depth_bounds_pipeline(&host.device, &root, desc, g.depth1(), name, cache);
                 }
                 super::blobs::pipeline(
                     name,
                     "graphics",
+                    cache,
                     // SAFETY: the description points at live data; the cached
                     // blob outlives the call.
                     |cached| unsafe {
@@ -1332,6 +1337,7 @@ fn stream_pipeline<S>(
     stream: &mut S,
     name: &str,
     kind: &str,
+    cache: bool,
 ) -> windows::core::Result<ID3D12PipelineState> {
     use windows::core::Interface;
     /// The stream with a cached pipeline after its subobjects
@@ -1349,6 +1355,7 @@ fn stream_pipeline<S>(
     super::blobs::pipeline(
         name,
         kind,
+        cache,
         |cached| match cached {
             // SAFETY: the stream holds whole subobjects pointing at live data.
             None => unsafe { device.CreatePipelineState(&desc) },
@@ -1379,6 +1386,7 @@ fn graphics_depth_bounds_pipeline(
     d: &D3D12_GRAPHICS_PIPELINE_STATE_DESC,
     depth: D3D12_DEPTH_STENCIL_DESC1,
     name: &str,
+    cache: bool,
 ) -> windows::core::Result<ID3D12PipelineState> {
     use windows::core::Interface;
     #[repr(C)]
@@ -1425,13 +1433,13 @@ fn graphics_depth_bounds_pipeline(
     };
     if d.GS.pShaderBytecode.is_null() {
         let mut stream = base;
-        stream_pipeline(device, &mut stream, name, "graphics")
+        stream_pipeline(device, &mut stream, name, "graphics", cache)
     } else {
         let mut stream = StreamGs {
             base,
             gs: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_GS, d.GS),
         };
-        stream_pipeline(device, &mut stream, name, "graphics")
+        stream_pipeline(device, &mut stream, name, "graphics", cache)
     }
 }
 
@@ -1453,6 +1461,7 @@ fn mesh_pipeline(
     sample_mask: u32,
     depth_bounds: bool,
     name: &str,
+    cache: bool,
 ) -> windows::core::Result<ID3D12PipelineState> {
     use windows::core::Interface;
     #[repr(C)]
@@ -1488,7 +1497,7 @@ fn mesh_pipeline(
                 D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE,
             ),
         };
-        stream_pipeline(device, &mut stream, name, "mesh")
+        stream_pipeline(device, &mut stream, name, "mesh", cache)
     };
     if depth_bounds {
         let mut stream = Stream {
@@ -1508,7 +1517,7 @@ fn mesh_pipeline(
                 D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE,
             ),
         };
-        stream_pipeline(device, &mut stream, name, "mesh")
+        stream_pipeline(device, &mut stream, name, "mesh", cache)
     } else {
         build(Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL, g.depth))
     }
