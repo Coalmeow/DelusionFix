@@ -16,7 +16,7 @@
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use std::ffi::c_void;
-use std::sync::atomic::{Ordering, fence};
+use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use super::xasync::E_INVALIDARG;
@@ -281,18 +281,20 @@ pub struct StreamDesc {
 /// The status block a stream's owner polls.
 #[repr(C)]
 pub struct Status {
-    submitted: u32,
-    completed: u32,
-    reserved: u32,
-    result: HRESULT,
+    submitted: AtomicU32,
+    completed: AtomicU32,
+    reserved: AtomicU32,
+    result: AtomicI32,
 }
+
+const _: () = assert!(size_of::<Status>() == 16);
 
 pub struct Stream {
     dsp: *mut Dsp,
     frames: u32,
     channels: u32,
     status: Box<Status>,
-    convolution: Option<ConvolutionState>,
+    convolution: Mutex<Option<ConvolutionState>>,
 }
 
 /// One block of work.
@@ -364,9 +366,10 @@ fn valid(desc: &StreamDesc) -> bool {
 fn convolution_enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var("LARP_DSP_CONVOLUTION").map_or(true, |value| value.trim() != "0");
+        let on = ["LARP_DSP_CONVOLUTION", "LARP_AUDIO_REVERB"].into_iter()
+            .all(|name| std::env::var(name).map_or(true, |value| value.trim() != "0"));
         if !on {
-            tracing::info!("audio DSP: convolution reverb disabled (LARP_DSP_CONVOLUTION=0)");
+            tracing::info!("audio DSP: convolution reverb disabled");
         }
         on
     })
@@ -411,17 +414,18 @@ pub extern "system" fn XDspActivate(
         frames: desc.frames,
         channels: desc.channels,
         status: Box::new(Status {
-            submitted: 0,
-            completed: 0,
-            reserved: 0,
-            result: S_OK,
+            submitted: AtomicU32::new(0),
+            completed: AtomicU32::new(0),
+            reserved: AtomicU32::new(0),
+            result: AtomicI32::new(S_OK),
         }),
-        convolution: if kind == CONVOLUTION && convolution_enabled() { ConvolutionState::from_desc(desc) } else { None },
+        convolution: Mutex::new(if kind == CONVOLUTION && convolution_enabled() { ConvolutionState::from_desc(desc) } else { None }),
     });
+    let raw = Box::into_raw(new);
     // SAFETY: checked non-null.
     unsafe {
-        status.write(&*new.status);
-        stream.write(Box::into_raw(new));
+        status.write(&*(*raw).status);
+        stream.write(raw);
     }
     S_OK
 }
@@ -449,9 +453,15 @@ pub extern "system" fn XDspSubmitCommand(
         return E_INVALIDARG;
     }
     // SAFETY: a stream from `XDspActivate`, the title's command.
-    let (stream, command) = unsafe { (&mut *stream, &*command) };
+    let (stream, command) = unsafe { (&*stream, &*command) };
+    // Serialize submissions only within their stream (CNF larp), including
+    // ticket publication. Preserve DelusionFix's convolution implementations.
+    let mut convolution = stream.convolution.lock().unwrap_or_else(|e| e.into_inner());
+    let status = &*stream.status;
+    let next = status.submitted.load(Ordering::Relaxed).wrapping_add(1);
+    status.submitted.store(next, Ordering::Release);
     if !command.output.is_null() {
-        if let Some(conv) = stream.convolution.as_mut()
+        if let Some(conv) = convolution.as_mut()
             && !command.input.is_null()
         {
             let block = conv.block;
@@ -470,16 +480,8 @@ pub extern "system" fn XDspSubmitCommand(
             unsafe { std::ptr::write_bytes(command.output, 0, samples) };
         }
     }
-    let status = &mut *stream.status;
-    let next = status.submitted.wrapping_add(1);
-    // SAFETY: the status block is read by title code on other threads; the
-    // release fence ensures output samples are visible before `completed`.
-    unsafe {
-        std::ptr::write_volatile(&mut status.submitted, next);
-        std::ptr::write_volatile(&mut status.result, S_OK);
-        fence(Ordering::Release);
-        std::ptr::write_volatile(&mut status.completed, next);
-    }
+    status.result.store(S_OK, Ordering::Relaxed);
+    status.completed.store(next, Ordering::Release);
     if !ticket.is_null() {
         // SAFETY: optional out parameter.
         unsafe { ticket.write(next) };
@@ -504,6 +506,33 @@ pub(crate) fn module() -> HleModule {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn concurrent_stream_submissions_publish_unique_tickets() {
+        let mut base = vec![0u8; 0x10000];
+        let mut dsp = std::ptr::null_mut();
+        assert_eq!(XDspConnectWithMaximumStreamLimit(base.as_mut_ptr().cast(), base.len() as u32, 1, 2, 2, &mut dsp), S_OK);
+        let (mut status, mut stream) = (std::ptr::null(), std::ptr::null_mut());
+        assert_eq!(XDspActivate(dsp, &make_desc(CONVOLUTION, 512, 1, &[]), &mut status, &mut stream), S_OK);
+        let address = stream as usize;
+        let mut tickets = std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..4).map(|_| scope.spawn(move || {
+                let command = Command { gains: [1.0; 2], input: std::ptr::null(), output: std::ptr::null_mut(), reserved: 0 };
+                (0..50).map(|_| {
+                    let mut ticket = 0;
+                    assert_eq!(XDspSubmitCommand(address as *mut Stream, &command, &mut ticket), S_OK);
+                    ticket
+                }).collect::<Vec<_>>()
+            })).collect();
+            workers.into_iter().flat_map(|w| w.join().unwrap()).collect::<Vec<_>>()
+        });
+        tickets.sort_unstable();
+        assert_eq!(tickets, (1..=200).collect::<Vec<_>>());
+        // SAFETY: the stream still owns this status and all submissions joined.
+        assert_eq!(unsafe { &*status }.completed.load(Ordering::Acquire), 200);
+        assert_eq!(XDspDeactivate(stream), S_OK);
+        assert_eq!(XDspDisconnect(dsp), S_OK);
+    }
 
     fn make_desc(kind: u32, frames: u32, channels: u32, ir: &[f32]) -> StreamDesc {
         StreamDesc {
@@ -648,9 +677,9 @@ mod tests {
 
             // SAFETY: `status_ptr` points to the stream's live status block until deactivation.
             let status = unsafe { &*status_ptr };
-            assert_eq!(status.submitted, 1);
-            assert_eq!(status.completed, 1);
-            assert_eq!(status.result, S_OK);
+            assert_eq!(status.submitted.load(Ordering::Relaxed), 1);
+            assert_eq!(status.completed.load(Ordering::Acquire), 1);
+            assert_eq!(status.result.load(Ordering::Relaxed), S_OK);
 
             assert_eq!(XDspDeactivate(stream), S_OK);
         }

@@ -794,6 +794,29 @@ fn carry_split_frames() -> bool {
     *CARRY.get_or_init(|| std::env::var_os("LARP_XMA_CARRY").is_none_or(|v| v != "0"))
 }
 
+pub(crate) fn output_gain() -> Option<f32> {
+    static GAIN: OnceLock<Option<f32>> = OnceLock::new();
+    *GAIN.get_or_init(|| {
+        std::env::var("LARP_AUDIO_GAIN").ok()
+            .and_then(|v| v.trim().parse::<f32>().ok())
+            .filter(|g| g.is_finite())
+            .map(|g| g.clamp(0.25, 4.0))
+            .filter(|&g| g != 1.0)
+    })
+}
+
+/// CNF larp's soft knee keeps amplified voices within full scale.
+pub(crate) fn apply_gain(sample: f32, gain: f32) -> f32 {
+    const KNEE: f32 = 0.75;
+    let scaled = sample * gain;
+    let amplitude = scaled.abs();
+    if amplitude <= KNEE {
+        scaled
+    } else {
+        (KNEE + (1.0 - KNEE) * ((amplitude - KNEE) / (1.0 - KNEE)).tanh()).copysign(scaled)
+    }
+}
+
 /// What a voice did, for the debug log when it is disabled.
 struct Trace {
     since: Instant,
@@ -1261,8 +1284,10 @@ fn fill_block(context: Context, voice: &mut Voice) -> Option<u32> {
     let write = context.field(0, 27, 5) % size;
     let address = context.get(7) as usize + write as usize * BLOCK_BYTES;
     let out = heap_bytes(address as u32, BLOCK_BYTES)?;
+    let gain = output_gain();
     for pair in out.as_chunks_mut::<2>().0 {
         let sample = voice.pcm.pop_front().unwrap_or(0);
+        let sample = gain.map_or(sample, |gain| (apply_gain(f32::from(sample) / 32768.0, gain) * 32768.0).round() as i16);
         voice.trace.peak = voice.trace.peak.max(sample.saturating_abs());
         pair.copy_from_slice(&sample.to_le_bytes());
     }

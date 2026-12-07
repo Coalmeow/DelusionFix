@@ -239,6 +239,12 @@ pub(crate) fn took(which: usize) {
 
 /// The seconds without a new frame after which the stall is said
 /// (`LARP_STALL_S`, 20 by default; 0: never).
+/// Whether a layer-owned graphics wait is open, for the opt-in watchdog feeder.
+pub fn our_wait_open() -> bool {
+    let taken = (TAKEN.load(Relaxed) as usize).min(SLOTS);
+    SLOT[..taken].iter().any(|s| !matches!(Doing::from(s.what.load(Relaxed)), Doing::Nothing | Doing::Idle))
+}
+
 fn after_s() -> u64 {
     static S: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     *S.get_or_init(|| std::env::var("LARP_STALL_S").ok().and_then(|v| v.parse().ok()).unwrap_or(20))

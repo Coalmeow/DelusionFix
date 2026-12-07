@@ -35,6 +35,10 @@ launcher, pipeline-cache layout, and staged directory synchronization.
   renewing priority while a stick is held; applies to XInput and native HID.
 - XMA frame reassembly across input buffers (`LARP_XMA_CARRY=0` disables it),
   preserving DelusionFix's PCM reuse and context-to-context overlap carry.
+- Audio gain and reverb controls, plus serialized DSP submissions within
+  each stream. DelusionFix's stereo and 512-frame DSP paths remain.
+- Opt-in watchdog feed during layer-owned stalls (`LARP_FEED_ON_STALL=1`;
+  `report` records candidate stalls without writing the heartbeat).
 
 ## Already present
 
@@ -53,8 +57,5 @@ retained.
 - The CNF submission grouping, newer descriptor-shape ring, and recording
   thread separation need separate integration with DelusionFix's copy and
   lifetime machinery. The existing implementations are not swapped out.
-- The new audio mixer effects and per-stream DSP scheduling are separate
-  from the XMA seam fix. Keep compatibility with DelusionFix's stereo and
-  512-frame DSP paths when porting them.
 - The CNF launcher, its updater, settings sharing, and alternate input
   bindings are separate interfaces from the DelusionFix launcher.

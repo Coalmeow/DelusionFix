@@ -43,6 +43,11 @@ pub fn run(
     // pipeline (`larp_gpu::pipeline`, "wait for every pipeline").
     if let Some(heartbeat) = larp_loader::watchdog_heartbeat(image.base(), &prepared.original_hash) {
         larp_hle::modules::d3d12x::feed_watchdog_at(heartbeat);
+        if execute {
+            larp_hle::stallfeed::our_waits_from(larp_hle::stallfeed::layer_waits);
+            // SAFETY: the recognized title build supplied a mapped, aligned heartbeat.
+            unsafe { larp_hle::stallfeed::start(heartbeat) };
+        }
     }
     quiet_title_watchdog(image.base(), &prepared.original_hash);
     // The program is mapped from the copy `load` wrote: the file's bytes

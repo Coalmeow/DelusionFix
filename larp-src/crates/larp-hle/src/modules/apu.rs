@@ -676,7 +676,12 @@ fn process(decoder: &mut OpusDecoder, scratch: &mut [f32], options: u32, command
     let frames = (decoded - first)
         .min(command.frame_count as usize)
         .min(output_length as usize / (4 * channels));
-    let kept = &pcm[first * channels..(first + frames) * channels];
+    let kept = &mut pcm[first * channels..(first + frames) * channels];
+    if let Some(gain) = super::audio::output_gain() {
+        for sample in &mut *kept {
+            *sample = super::audio::apply_gain(*sample, gain);
+        }
+    }
     let bytes = frames * channels * 4;
     if bytes > 0 {
         // SAFETY: `output` is non-null and holds at least `bytes <= output_length` bytes;
@@ -691,7 +696,7 @@ fn process(decoder: &mut OpusDecoder, scratch: &mut [f32], options: u32, command
                 right[i] = frame[1].to_le_bytes();
             }
         } else {
-            for (dst, &sample) in out.as_chunks_mut::<4>().0.iter_mut().zip(kept) {
+            for (dst, &sample) in out.as_chunks_mut::<4>().0.iter_mut().zip(kept.iter()) {
                 *dst = sample.to_le_bytes();
             }
         }
