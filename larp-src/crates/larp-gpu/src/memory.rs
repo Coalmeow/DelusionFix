@@ -573,9 +573,12 @@ pub(crate) fn where_text() -> String {
             format!("{p} {n} ({:.1} MB; named this frame {n_now}, {:.1} MB)", *len as f64 / 1e6, *len_now as f64 / 1e6)
         })
         .collect();
+    let directory = m.directory.as_ref().map_or_else(
+        || "device-local VRAM (staged by heap)".to_owned(),
+        |(buffer, _, _)| crate::host::heap_kind(buffer),
+    );
     format!(
-        "directory {}, fault notes {}, numbered copies by placement: {}",
-        crate::host::heap_kind(&m.directory.0),
+        "directory {directory}, fault notes {}, numbered copies by placement: {}",
         crate::host::heap_kind(&m.faults.0),
         copies.join(", ")
     )
