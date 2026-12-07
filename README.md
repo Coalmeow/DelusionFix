@@ -10,6 +10,9 @@ Community bug-fix patches, 8 GB low-VRAM optimizations, and a standalone GPU lau
 > [!TIP]
 > **Latest Release — [`v1.5.1`](https://github.com/DelusionalWizard/DelusionFix/releases/tag/v1.5.1):** Restores Ultimate Edition and Vice City Pack recognition for owners, loads the packaged `bindings.ini`, refreshes key icons when the game reloads them, and uses direct mouse aim by default on the supported Xbox build.
 
+> [!NOTE]
+> **v1.5.2 full build:** Combines the CPU previews with the fixes from the [experimental memory hotfix](https://github.com/DelusionalWizard/DelusionFix/releases/tag/v1.5.2-exp.1). The optional idle GPU cache trim and upload compaction still need long-session testing and are off by default.
+
 ## Which Download Should I Use?
 
 Download prebuilt zips from **[Releases (`v1.5.1`)](https://github.com/DelusionalWizard/DelusionFix/releases/latest)** — **or** clone the repo and run `.\build.cmd` to build straight into `dist\` using [`template/`](template/) without downloading a release zip:
@@ -157,14 +160,17 @@ The complete Rust source code for both `larp-src/` and `larp-gpu-fixer/` is incl
 
 ## Summary of Fixes Included
 
-### Local v1.5.2-cpu.3
-- **Memory tracking:** Searches already-queried write-watch ranges by address and processes only dirty spans in guarded views, avoiding allocations for clean ranges.
-- **CPU overhead:** Includes the descriptor-retirement cursor, reuses the streaming allocator's pending-block storage, looks up shader replacements without allocating hash strings, and shares one drain path for graphics-heap uploads.
-
-### Local v1.5.2-cpu.2
+### New in v1.5.2
+- **CPU overhead:** Searches already-queried write-watch ranges by address and processes only dirty spans in guarded views. Avoids repeated scans during descriptor retirement, keeps the streaming allocator's pending-block storage, and avoids allocation for shader replacement lookups.
+- **Graphics submission and presentation:** Removes temporary submission allocations, skips re-indexing unchanged descriptor picks and deduplicates identical global barriers. The two graphics-heap upload paths share one drain. A scaled video plane and compatible UI overlay can be composited in one draw.
 - **Windows NVIDIA shadow cache ([upstream #1858](https://github.com/larpcity/larp/pull/1858)):** Initializes the title's static samplers in a fixed order and gives their affected pipeline blobs new cache keys. Expect a one-time rebuild of those pipelines; subsequent launches can reuse the new blobs.
 - **Wave32 lighting and reflections ([upstream #1691](https://github.com/larpcity/larp/pull/1691)):** Ports the reflection, probe and shadow-mask shader rules and preserves the title's default TAA value with external upscalers.
-- **Profiling and shader translation:** Backports the branch-region and boolean construction improvements from [#1769](https://github.com/larpcity/larp/pull/1769), and adds upscaler and frame-generation copy labels under `LARP_CARD_TIMES=1` ([#1135](https://github.com/larpcity/larp/pull/1135)).
+- **Shader startup and frame pacing:** Backports the applicable branch-region and boolean construction improvements from [#1769](https://github.com/larpcity/larp/pull/1769), defers warmup of previously drawn graphics pipelines until render phases exist, and smooths frame-generation pacing. Known bake pipelines are made on demand by default.
+- **Audio and profiling:** `LARP_DSP_CONVOLUTION=0` bypasses convolution reverb for troubleshooting. `LARP_COPY_TIMINGS=1` shows CPU upload timing; `LARP_CARD_TIMES=1` includes separate GPU time for upscalers and frame-generation input copies ([#1135](https://github.com/larpcity/larp/pull/1135)).
+- **Pipeline writes:** Caps queued compiled blobs to 128 MiB and 1,024 jobs; skips an optional cache write instead of blocking gameplay at the limit. If the native adapter identity is unavailable, blobs are no longer cached in RAM.
+- **Descriptors and CPU views:** Stops retaining outdated heap snapshots, returns exited recording threads' unused staging slots, retires temporary readback layouts on destruction, and reuses identical sampler image refills.
+- **Opt-in experiments:** `LARP_MEMORY_EXPERIMENT=1` tests idle reclamation of cache-only pipelines, shaders and eligible rebuildable textures. `LARP_HEAP_COPY_COMPACT=1` tests skipping overwritten bytes in upload batches.
+- **Compiler crash recovery:** The compiler guard logs and quarantines bad shaders as before; after four abandoned workers in a session it exits instead of continuing to pile up blocked threads.
 
 ### New in v1.5.1
 - **Owned add-ons:** Restored the per-add-on check for Ultimate Edition and Vice City Pack. Saves are unchanged.

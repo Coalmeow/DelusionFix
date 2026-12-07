@@ -778,6 +778,16 @@ fn sweep() {
         return;
     }
     crate::pipeline::save_lists_soon();
+    if crate::perf_flags::memory_experiment() {
+        static TRIMMED: AtomicU64 = AtomicU64::new(0);
+        let last = TRIMMED.load(Ordering::Relaxed);
+        if now >= 120_000 && now.saturating_sub(last) >= 30_000
+            && TRIMMED.compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed).is_ok()
+        {
+            crate::pipeline::trim_unused();
+            crate::resource::trim_placed();
+        }
+    }
     crate::shadow::let_go_idle();
     let finished = finished();
     crate::shadow::trim_uploads(finished, now);
