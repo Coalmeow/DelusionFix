@@ -10,6 +10,9 @@ Community bug-fix patches, 8 GB low-VRAM optimizations, and a standalone GPU lau
 > [!TIP]
 > **Latest Release — [`v1.5.1`](https://github.com/DelusionalWizard/DelusionFix/releases/tag/v1.5.1):** Restores Ultimate Edition and Vice City Pack recognition for owners, loads the packaged `bindings.ini`, refreshes key icons when the game reloads them, and uses direct mouse aim by default on the supported Xbox build.
 
+> [!NOTE]
+> **Experimental memory hotfix — [`v1.5.2-exp.1`](https://github.com/DelusionalWizard/DelusionFix/releases/tag/v1.5.2-exp.1):** Separate pre-release for testing long-session RAM and VRAM growth. The pipeline cache writer is bounded, old descriptor-heap snapshots and exited threads' staging state are reclaimed, and identical CPU texture readbacks reuse storage. To also test idle GPU texture and pipeline cleanup, set `LARP_MEMORY_EXPERIMENT=1` before launching.
+
 ## Which Download Should I Use?
 
 Download prebuilt zips from **[Releases (`v1.5.1`)](https://github.com/DelusionalWizard/DelusionFix/releases/latest)** — **or** clone the repo and run `.\build.cmd` to build straight into `dist\` using [`template/`](template/) without downloading a release zip:
@@ -154,6 +157,12 @@ The complete Rust source code for both `larp-src/` and `larp-gpu-fixer/` is incl
 ---
 
 ## Summary of Fixes Included
+
+### Experimental v1.5.2-exp.1
+- **Pipeline writes:** Caps queued compiled blobs to 128 MiB and 1,024 jobs; skips an optional cache write instead of blocking gameplay at the limit. If the native adapter identity is unavailable, blobs are no longer cached in RAM.
+- **Descriptors and CPU views:** Stops retaining outdated heap snapshots, returns recording threads' unused staging slots when they exit, and deduplicates identical sampler image refills. Distinct sampler images remain alive while the title may hold raw pointers to them.
+- **Opt-in idle cleanup:** `LARP_MEMORY_EXPERIMENT=1` reclaims cache-only pipelines and shaders, and idle read-only placed textures only when a live source can rebuild them and no descriptors, uploads or lists still reference them. The title's live resources are not evicted.
+- **Compiler crash recovery:** The compiler guard logs and quarantines bad shaders as before; after four abandoned workers in a session it exits instead of continuing to pile up blocked threads.
 
 ### New in v1.5.1
 - **Owned add-ons:** Restored the per-add-on check for Ultimate Edition and Vice City Pack. Saves are unchanged.

@@ -7113,7 +7113,7 @@ fn readable(
         Some(kept) => kept.placed.as_ref(),
         None => {
             fresh_placed = crate::descriptor::host::placed_texture(view);
-            fresh_placed.as_ref()
+            fresh_placed.as_ref().map(|(view, _pin)| view)
         }
     };
     let view = placed.unwrap_or(view);
