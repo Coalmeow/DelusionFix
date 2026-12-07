@@ -57,6 +57,8 @@ Set these in `Larp\bin\launch.ps1` (or in your shell before running `larp.exe ru
 | `LARP_CPU_VISIBLE_VRAM` | `0`, `1` | `1` | Set `0` to test without explicit `GPU_UPLOAD` or NVAPI CPU-visible VRAM allocations, while retaining the card's other capabilities. Staging and system-memory fallback buffers remain available. |
 | `LARP_FG_HUDLESS` | `0`, `off`, `false`, `no` to disable | on | Frame generation excludes the title's interface (DLSS-G `HUDLess` / FSR `HUDLessColor`) by capturing the frame before the UI composite. Set to `0` only if that capture misbehaves; frame generation then works as before it existed. |
 | `LARP_FG_PACE_MADE` | `0` to disable | on | For the layer's own frame pacer, anchors the remaining deadlines to GPU completion. Set `0` to leave that correction out of an A/B test. The catch-up schedule still applies. Streamline-paced frame generation does not use this setting. |
+| `LARP_EVEN_PACING` | `0`, `1` | off | Waits at least one configured interval between game frame starts instead of catching up after a late frame. |
+| `LARP_REFLEX_LIMIT` | `0`, `1` | off | Lets active NVIDIA Reflex apply a limiter from the game's frame cap. The title's cap stays in effect; the Streamline backends account for generated presents. |
 | `LARP_PLANE_COMPOSITE` | `0`, `1` | `1` | Fuses the scaled video plane and a single premultiplied UI overlay into one draw when both use the same viewport and the backbuffer uses a supported UNORM format. `0` restores separate draws. |
 | `LARP_UPSCALER` | `off`, `dlss`, `fsr`, `dittosr`, `dlss-rr` | default (DLSS if ready, else FSR) | Upscaler selection (also in `F10`). `dlss-rr` enables **DLSS Ray Reconstruction** (`nvngx_dlssd.dll`, G-buffer guide decode & camera matrices, falling back to DLSS Super Resolution when a frame lacks guides/camera). |
 | `LARP_DLSS_RR_PRESET` | `default`, `d`, `e`, `f` | `default` | Ray Reconstruction preset (`NVSDK_NGX_RayReconstruction_Hint_Render_Preset`) when `LARP_UPSCALER=dlss-rr`. |
@@ -93,6 +95,10 @@ Set these in `Larp\bin\launch.ps1` (or in your shell before running `larp.exe ru
 | `LARP_PRELOAD` | `0`, `1` | `0` | Pipeline preload run: makes the pipelines earlier runs listed, saves the list and blobs, then exits before any input, so the next start's menu hold is short. `LARP_PRELOAD_FLUSH_S` (default `10`) is the wait for the blob writer before exiting. |
 | `LARP_KEEP_DRAWN` | `no-bake`, `1`, `0` | `no-bake` | On builds with the render-phase hook, pre-creates and keeps graphics pipelines used in earlier runs after render phases are built. Known decoration/bake pipelines are made on demand by default. `1` includes those pipelines in warmup; `0` restores the original warmup policy. |
 | `LARP_DSP_CONVOLUTION` | `0`, `1` | `1` | `0` bypasses DSP convolution reverb while keeping the stream working. Use it to compare audio if the mix goes silent. |
+| `LARP_AUDIO_REVERB` | `0`, `1` | `1` | Alias for the convolution reverb switch; `LARP_DSP_CONVOLUTION` takes precedence. |
+| `LARP_AUDIO_GAIN` | `0.25..4.0` | `1.0` | Linear gain on decoded audio paths, with a soft knee for amplified peaks. |
+| `LARP_XMA_CARRY` | `0`, `1` | `1` | Reassembles XMA frames that straddle input buffers. Set `0` to compare the previous decoder behavior. |
+| `LARP_BCPACK_SCALAR` | `0`, `1` | `0` | Forces scalar texture decoding on systems that would otherwise use AVX2. |
 | `LARP_WORKER_STACK_MB` | `0`, `<1..1024>` | `64` under Wine, Rust default elsewhere | Stack size of the pipeline worker threads. Under Wine, vkd3d-proton's DXIL to SPIR-V translation can recurse past the 2 MiB default. Reserved, not committed. `0` = Rust default (2 MiB). |
 | `LARP_GUARD_HOT` | `<ms>`, `0` | `20` under Wine, `0` elsewhere | A guarded memory block the title writes again within this time of its guarding stays unguarded that long and is re-copied at each refresh instead. Fewer write faults and protection changes, which are far more costly under Wine. `0` = off. |
 | `LARP_WINE_NO_SPARSE` | `0`, `1` | `1` under Wine, `0` elsewhere | No reserved (tiled) buffers: ray tracing structure memory, the positions pool and streamed geometry buffers are made whole. Works around an NVIDIA driver GPU VA mapping failure under Proton + vkd3d-proton (`intermapRegisterDmaMapping: Failed to insert new mapping node`) that took the whole PC down. `0` = keep reserved buffers. |
@@ -128,7 +134,16 @@ Set these in `Larp\bin\launch.ps1` (or in your shell before running `larp.exe ru
 | `LARP_HOST_MAX_WAVE` | `32`, `64` | auto | Overrides host maximum wave size detected per GPU vendor; paired with AMD shader lowering switches (`LARP_BVH_FENCES`, `LARP_JOIN_EDGES`, `LARP_LOOP_EXIT`, `LARP_MAD64_CARRY_DWORDS`, default on for AMD Windows). |
 | `LARP_RT_FAST_TRACE` | `0`, `1`, `2` | `0` | Opt-in ray tracing acceleration structure `PREFER_FAST_TRACE` build flag mode. |
 | `LARP_DRIVER_CACHE_TRIM` | `0`, `1` | `1` | Unlocks NVIDIA DXCache `.nvph` mapped views from the working set to save system RAM (`VirtualUnlock`). |
+| `LARP_DRIVER_CACHE_PRESSURE_MB` | `<MB>` | `3072` | Repeat the NVIDIA driver-cache trim when available system memory is below this threshold. `0` disables repeat pressure trims; newly mapped views still get trimmed. |
 | `LARP_THREADS_AUTO` | `0`, `1` | `1` | Affinity/topology-aware sizing for `larp-wide`, `dstorage`, `pipelines`, and `recording` thread pools (`0` restores legacy flat core counts). |
+| `LARP_RECORD_SIDE` | `0`, `1` | off | Experiments with priority and fast-core placement for game rendering and recording threads on hybrid CPUs. |
+| `LARP_SEND_AS_PREPARED` | `0`, `1` | off | Submits eligible groups as they finish preparation. Disabled when the staged VRAM address table is active. |
+| `LARP_CARD_WAIT` | `0`, `report`, `1` | off | Times supported release-build GPU waits with `report`. `1` also checks for device removal and ends the run if a wait exceeds `LARP_CARD_WAIT_BOUND_S` (default `30`, `0` disables the deadline). |
+| `LARP_RECSET_GUARD` | `0`, `report`, `1` | off | Reports record-set capacity pressure or guards against overflow (`1`), on a recognized game build with matching code. |
+| `LARP_FEED_ON_STALL` | `0`, `report`, `1` | off | Logs eligible runtime-owned stalls with `report`; `1` also feeds the title watchdog during those stalls. |
+| `LARP_TILED_SHADOWS` | `pairs` | unset | Tries an alternate lane-pair translation for selected tiled-shadow shaders. |
+| `LARP_WATER_CLEAR` | `0`, `1` | `1` | Clears the shallow-water simulation targets on the GPU. `0` disables the fix. |
+| `LARP_MOTION_BLUR_ZERO` | `0`, `1` | `0` | `1` restores the game's zero-blur path instead of using the minimum blur value. |
 | `LARP_AUDIO_PRIORITY` | `0`, `1` | `1` | Elevates audio worker thread to MMCSS `"Pro Audio"` + `THREAD_PRIORITY_TIME_CRITICAL`. |
 | `LARP_AUDIO_BUFFER_MS` | `<ms>` (`<= 500`) | `60` | PCM buffer decoded ahead per XMA ring; `LARP_XMA_HOLD_MS` (default `50`) holds starvation recovery briefly before cold reset; `LARP_XMA_REFILL=0|1` refills XMA buffers on read. |
 | `LARP_PRETEND_GPU` | `pascal` | unset | Diagnostic mode simulating a pre-Turing GTX GPU (disables DLSS/mesh shaders/expanded feature tiers, uses Pascal VRAM budget). |
@@ -141,4 +156,4 @@ Set these in `Larp\bin\launch.ps1` (or in your shell before running `larp.exe ru
 | `LARP_AUDIO_LOCK` | `1`/`on`/`true`/`yes` | `0` (off) | Opt-in `VirtualLock` on APU heap blocks (up to 1 GiB) to prevent audio crackling caused by working-set paging in long sessions. |
 | `LARP_REFLEX_SLEEP` | `0`/`off`/`false`/`no` | `1` (on) | Set `0` to skip Reflex pre-tick CPU sleep while keeping Streamline PCL frame markers active for DLSS Frame Generation. |
 | `LARP_HOST_RAM_FLOOR_MB` | `<MB>` | `2048` | System RAM floor (MiB) below which the host background sweep trims idle shadows, staging uploads, and descriptor pools aggressively. |
-| `LARP_KEPT_MAX_MB` | `<MB>` | `512` (`<10 GiB`) / `1024` (`10+ GiB`) | Hard cap on kept mip-texture store bytes (`Store::kept_bytes`) so unreferenced textures cannot hoard gigabytes under the DXGI budget ceiling. |
+| `LARP_KEPT_MAX_MB` | `<MB>` | VRAM target ÷ 24, clamped to `128..512` MiB | Caps cached, unreferenced mip textures. `LARP_KEPT_MIPS_MB` is an alias used if the original override is unset or invalid. |

@@ -1,11 +1,12 @@
-# CNF December 7 integration
+# DelusionFix v1.6.0 — CNF integration
 
-This local integration uses `CNF-larp-source-2026-12-07.zip` (CNF larp with the
-larp-dilih and community ports). The integration branch starts from the
-DelusionTestLab Skodar and VRAM changes. DelusionFix retains its own settings,
-launcher, pipeline-cache layout, and staged directory synchronization.
+This integration uses `CNF-larp-source-2026-12-07.zip` (CNF larp with the
+larp-dilih and community ports) on top of DelusionFix v1.5.2, DelusionUMFIX's
+VRAM address table, and the Skodar Frame Generation port. DelusionFix retains
+its own settings, launcher, pipeline-cache layout, and staged directory
+synchronization.
 
-## Ported in this batch
+## Runtime fixes
 
 - BCPack AVX2 lanes and the scalar fallback, with the original byte-for-byte
   tests.
@@ -40,9 +41,7 @@ launcher, pipeline-cache layout, and staged directory synchronization.
 - Opt-in watchdog feed during layer-owned stalls (`LARP_FEED_ON_STALL=1`;
   `report` records candidate stalls without writing the heartbeat).
 
-## Follow-up experiments
-
-These changes are separate from the first packaged preview:
+## Optional experiments
 
 - `LARP_RECORD_SIDE=1`: isolate title recording and rendering threads
   on the fast cores of a hybrid CPU. The prior floating-point setup and
@@ -59,7 +58,7 @@ These changes are separate from the first packaged preview:
 
 ## Already present
 
-Skodar, stable sampler placement, dynamic shadow bias, the existing wave32
+Stable sampler placement, dynamic shadow bias, the existing wave32
 lighting rules, white-screen recovery, pipeline wait budgets, DLSS preset
 selection by environment, oversize indirect dispatch splitting, the RAM floor,
 the loading watchdog, first person, DualSense effects and denormal handling
@@ -74,3 +73,21 @@ retained.
 - DelusionFix retains its existing descriptor-shape ring and lifetime machinery.
 - The CNF launcher, its updater, settings sharing, and alternate input
   bindings are separate interfaces from the DelusionFix launcher.
+
+## Credits
+
+- CNF larp and the CNF integration contributors for the December 7 source.
+- MackarelGhost (`cnf-extras`), via larp-dan, for the record-set and GPU
+  wait guards, stall watchdog feed, early submission, and recording-thread
+  placement.
+- RicerBoy (larp-dilih / DropItLikeItsHot) for driver-cache trimming and
+  audio work, Texbirds (Foxhound) for BCPack AVX2, Bad3r for cancelling
+  released geometry uploads, and Bruno Magalhães for spare texture heaps.
+- fuzeofficial for per-stream DSP ordering, gamingwithhomie and the larp
+  community for the audio and runtime groundwork, and larp-dan for the
+  shallow-water clear.
+- Zelbrad (VIda-LARP), via larp-frontier, for Even Frame Starts;
+  larp-frontier for the foreground-aware Frame Generation recovery;
+  Bellic for the alternate tiled-shadow path; and affluentlizard for the
+  additional local-light shader rules.
+- Skodar for the Frame Generation path and NVIDIA for the public Streamline SDK.

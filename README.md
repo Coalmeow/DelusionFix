@@ -8,10 +8,10 @@ Community bug-fix patches, 8 GB low-VRAM optimizations, and a standalone GPU lau
 ---
 
 > [!TIP]
-> **Latest release — [`v1.5.2`](https://github.com/DelusionalWizard/DelusionFix/releases/tag/v1.5.2):** A major update to CPU frame preparation, memory handling, shader translation, NVIDIA shadows, and frame-generation pacing. [A clean shader rebuild is recommended when upgrading](#upgrading-to-v152).
+> **Latest release — [`v1.6.0`](https://github.com/DelusionalWizard/DelusionFix/releases/tag/v1.6.0):** Includes the DelusionUMFIX VRAM address table, optional Skodar DLSS Frame Generation, and CNF fixes for texture streaming, rendering, audio, and input. See [what changed](#new-in-v160) and [how to upgrade](#upgrading-to-v160).
 
 > [!NOTE]
-> The full build incorporates the CPU previews and the [experimental memory hotfix](https://github.com/DelusionalWizard/DelusionFix/releases/tag/v1.5.2-exp.1). Idle GPU cache trimming and upload compaction are still opt-in experiments.
+> The new runtime passed automated tests and native D3D12 checks. In-game performance, long-session VRAM use, and the [camera-pan stutter report #23](https://github.com/DelusionalWizard/DelusionFix/issues/23) still need matched gameplay tests.
 
 ## Which Download Should I Use?
 
@@ -51,7 +51,7 @@ Double-click **`configure.cmd`** and follow the prompts:
 4. **Runtime downloads:** Accept the Microsoft Agility SDK and SDL3 offers if those files are missing. Setup verifies the downloaded archives before installing the DLLs.
 5. **Optional Upscalers / Frame Gen:** Confirm downloading from official GitHub repos if you want them:
    - **DLSS** (`bin\dlss`, ~59 MB) — Upscaling on NVIDIA RTX cards
-   - **Streamline** (`bin\streamline`, downloads ~276 MB archive, keeps ~10 MB) — DLSS Frame Generation on RTX 40/50 cards
+   - **Streamline 2.14.16** (`bin\streamline`) — DLSS Frame Generation on RTX 40/50 cards, including the optional Skodar generator
    - **FSR** (`bin\fsr`, ~84 MB) — Upscaling and Frame Generation on any GPU
 6. **Optional NVIDIA stability workaround:** If the driver profile still uses the default 512 MiB shader heap, `configure.cmd` offers to set 2048 MiB. This can help with `0x887A0005` device-removed errors. Skip it if the game is stable or the heap is already set. You can check the current value with `bin\larp.exe nv-profile` without administrator rights.
 
@@ -85,7 +85,11 @@ Double-click **`LarpGpuFixer.exe`** inside your extracted `DelusionFix` folder (
   - Edit the active bindings file or use **F10 → Controls**. New bindings take effect immediately. Key icons refresh when the game reloads them; a screen already loaded may need to be reopened or the game restarted.
 - **In-Game Overlays:**
   - **`F9`** — Performance panel (FPS, frametime, VRAM usage)
-  - **`F10`** — Graphics settings menu (DLSS / FSR upscaler, quality mode, sharpening, Frame Generation, NVIDIA Reflex). Saved automatically in `data\`. *(Render resolution is controlled only at launch via `options.ini`.)*
+   - **`F10`** — Graphics settings menu (DLSS / FSR upscaler, quality mode, sharpening, Frame Generation, NVIDIA Reflex). Saved automatically in `data\`. *(Render resolution is controlled only at launch via `options.ini`.)*
+
+### Skodar DLSS Frame Generation
+
+For RTX 40/50 cards with Windows hardware-accelerated GPU scheduling enabled, install Streamline and DLSS through `configure.cmd`. Select **Skodar** under **F10 → Frame generator**, choose a frame-generation multiplier, and restart. To go back, select **DLSS** and restart again. You can also set `LARP_FRAME_GENERATOR=skodar` before launch.
 
 ---
 
@@ -103,6 +107,9 @@ warm = all             ; all (precompile at menu up front), used (fast first boo
 ```
 
 ### Optional Environment Variables (Advanced)
+- `LARP_STAGED_MEMORY_DIRECTORY` — `auto` (default) uses a CPU-mapped VRAM address table when available and otherwise stages it into device-local VRAM. `1` forces staged VRAM; `0` uses the previous path, which can fall back to system RAM.
+- `LARP_EVEN_PACING=1` spaces out game frame starts after a late frame. `LARP_REFLEX_LIMIT=1` separately lets NVIDIA Reflex apply the active frame cap. Both are off by default; try one at a time.
+- `LARP_RECORD_SIDE=1` and `LARP_SEND_AS_PREPARED=1` are optional thread-placement and early-submission experiments. Early submission stays off when the staged address table is active.
 - `LARP_PIPELINE_WORKERS` *(or `LARP_PRELOAD_THREADS`)* — Set `1`–`32` (or `low` / `medium` / `high` / `max`) before launching to override shader/PSO compiler worker threads (defaults to capped `2`–`6` on AMD GPUs).
 - `LARP_PIPELINE_WAIT_MS` — Per-frame wait budget in milliseconds for graphics pipeline compilation (e.g., `8`) to reduce mid-drive hitches (`LARP_PIPELINE_DROP_GRACE_MS` defaults to `2500` ms).
 - `LARP_VIEW_SHAPES` — `report` logs transient descriptor demand and permanent shape counts; `1` uses reusable descriptor slots for transient placed buffer views. Off by default. Compare a long drive with the same save and settings; `expired` should stay zero.
@@ -111,6 +118,17 @@ warm = all             ; all (precompile at menu up front), used (fast first boo
 - `LARP_LOW_VRAM` — Set `1` to force low-VRAM mode on larger GPUs or `0` to disable automatic `< 10 GiB` detection.
 - `LARP_CONTROLS` / `LARP_PROMPTS` / `LARP_DS_TRIGGERS` / `LARP_HDR` / `LARP_EXPOSURE` — See [`larp-src/docs/environment-variables.md`](larp-src/docs/environment-variables.md) for the full list.
 - `LARP_LOG` — Custom `tracing` filter (default logs to `logs\play.log`).
+
+### Precompile recorded pipelines
+
+After playing once to build a pipeline catalog, close the game. From PowerShell in the package folder, run:
+
+```powershell
+$env:LARP_CACHE_DIR = Join-Path $PWD 'cache'
+.\bin\larp.exe precompile
+```
+
+Add `--used-only` to keep recorded compute pipelines and graphics pipelines previously drawn. This warms the recorded catalog for the current GPU and driver; scenes it hasn't seen can still need compilation during play.
 
 ---
 
@@ -136,18 +154,19 @@ warm = all             ; all (precompile at menu up front), used (fast first boo
 - **Lamps and headlights:** If square shadows remain with local-light shadows above **Low**, try `rt_local_shadows = low`.
 - **Blocks that return after restarting:** `v1.5.2` fixes the Windows NVIDIA static-sampler cache ordering issue. For a warm-restart comparison, leave `LARP_SKIP_STATIC_SAMPLER_PSO_BLOBS` unset so the build can use its newly compiled pipeline blobs.
 
-### Upgrading to v1.5.2
+### Upgrading to v1.6.0
 
-**A clean shader rebuild is recommended** because the shader translator, rendering paths and NVIDIA pipeline cache keys changed. The first launch can take longer; let compilation finish before comparing performance or checking for the shadow issue after a restart.
+**Extract into a new folder** so the previous install stays available for comparison or rollback. Shader rules changed in this release, so expect some recompilation. Use a clean shader rebuild if you're comparing versions or troubleshooting rendering.
 
-1. Close DelusionFix and extract `v1.5.2` into a **new folder**.
-2. Copy your existing `data\` (saves and in-game settings), `options.ini`, custom controls or bindings, and any optional upscalers (`bin\dlss\`, `bin\streamline\`, `bin\fsr\`). Leave the old `cache\` in the previous install for a clean rebuild.
+1. Close DelusionFix and extract `v1.6.0`.
+2. Copy your existing `data\` (saves and in-game settings), `options.ini`, and custom controls or bindings. If you want a clean rebuild, leave the old `cache\` in the previous install.
 3. Run `configure.cmd` if setup or runtime dependencies are needed. Start the game and let shader compilation finish.
 
-If updating in place, move `cache\shaders` and the `blobs-*` folders inside `cache\pipelines` aside while the game is closed. Keep `data\` and the rest of `cache\pipelines`, which includes the pipeline warmup history. The build already uses new cache keys for changed shaders and affected NVIDIA pipelines; moving the old entries aside is a clean baseline, not required to launch.
+For Skodar, use the Streamline 2.14.16 files from `configure.cmd` rather than copying an older Streamline folder. To keep the recorded catalog but rebuild its compiled cache, move `cache\shaders` and `cache\pipelines\blobs-*` aside while the game is closed. Keep `data\` and the rest of `cache\pipelines`.
 
 ### Reporting Issues
 Include **`logs\play.log`** (rename to **`play.txt`** or zip it—or run `bin\larp.exe zip-logs` to create a username-stripped archive) and the output of **`LarpGpuFixer.exe`** when reporting crashes.
+For pacing reports, include the active frame-generation backend, multiplier, frame cap, and Series profile. Copy the log before restarting; each launch replaces it.
 
 ---
 
@@ -164,6 +183,16 @@ The complete Rust source code for both `larp-src/` and `larp-gpu-fixer/` is incl
 ---
 
 ## Summary of Fixes Included
+
+### New in v1.6.0
+
+- **VRAM and streaming:** DelusionUMFIX puts the 16 MiB GPU address table in CPU-mapped or staged VRAM. The runtime also caps retained mip textures based on the GPU budget, releases spare texture heaps under pressure, and discards queued uploads for freed geometry. The NVIDIA driver shader-cache trim now also handles late mappings and system-RAM pressure.
+- **DLSS and presentation:** Added the restart-only Skodar Frame Generation option, fixed DLSS history reset after missed evaluations, and made Streamline recovery ignore deliberate background throttling. Even Frame Starts and the Reflex limiter are independent opt-ins.
+- **Texture and shader processing:** Added runtime-detected AVX2 BCPack decoding with a scalar fallback, offline pipeline warmup, and shader translation fixes for selected local-light passes. Corrected shallow-water clears, default soft shadows, and the broken zero-motion-blur path. The alternate tiled-shadow translation is opt-in.
+- **Audio, controls, and video:** Reassembles XMA audio frames split across input buffers, orders DSP work per stream, and adds gain and reverb controls. A held stick no longer repeatedly takes control from the keyboard, and skipping the intro no longer skips later movies.
+- **Advanced controls:** Optional recording-thread placement, early command-list submission, GPU wait diagnostics, and record-set and watchdog guards. See the [environment-variable reference](larp-src/docs/environment-variables.md).
+
+See the [CNF integration notes](larp-src/docs/cnf-integration.md) for the full port list and credits. The revised CNF water-tile and local-light replacement shaders were absent from the supplied source archive. This release keeps the DelusionFix launcher, settings, and bindings.
 
 ### New in v1.5.2
 - **CPU overhead:** Searches already-queried write-watch ranges by address and processes only dirty spans in guarded views. Avoids repeated scans during descriptor retirement, keeps the streaming allocator's pending-block storage, and avoids allocation for shader replacement lookups.
@@ -267,6 +296,7 @@ cargo build --release
 
 ## Credits & License
 
+- **CNF larp, larp-dilih, Skodar, and community contributors** — see the [v1.6.0 integration credits](larp-src/docs/cnf-integration.md#credits).
 - **[gamingwithhomie/larp](https://github.com/gamingwithhomie/larp)** Community Enhanced Fork (merged as the `v1.1.0` base, GPL-3.0-or-later)
 - **[VIctory](https://github.com/Marvisak/VIctory)** by Marvisak and contributors (GPL-3.0-or-later)
 - **[XCL](https://github.com/ivall/xcl)** by ivall and contributors (GPL-2.0-only)
