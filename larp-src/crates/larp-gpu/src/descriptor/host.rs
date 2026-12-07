@@ -110,6 +110,8 @@ fn null_kind_for(view: &View) -> u8 {
 
 pub(crate) struct HostHeap {
     pub(crate) heap: ID3D12DescriptorHeap,
+    /// Identity and lifetime of the directory's reserved descriptor runs.
+    pub(crate) directory_life: std::sync::Arc<()>,
     cpu: usize,
     /// The heap's first shader-visible handle (`GetGPUDescriptorHandleForHeapStart`).
     gpu: u64,
@@ -571,6 +573,7 @@ impl HostHeap {
         // The dynamic slots that are never handed out.
         let fixed = if cfg!(feature = "diagnostics") && larp_shader::emit::loop_report() { 2 } else { 1 };
         let h = HostHeap {
+            directory_life: std::sync::Arc::new(()),
             heap,
             cpu,
             gpu,

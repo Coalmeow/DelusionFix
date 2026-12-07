@@ -223,10 +223,12 @@ pub(crate) enum CopyClass {
     Taken = 2,
     /// Pieces' bytes (`crate::pieces`, [`Host::pieces_send`]).
     Pieces = 3,
+    /// Changed address-table entries (`crate::memory`).
+    Directory = 4,
 }
 
 /// How many [`CopyClass`]es there are.
-const COPY_CLASSES: usize = 4;
+const COPY_CLASSES: usize = 5;
 
 /// A copy the copy queue makes ([`Host::copy_send`]): `len` bytes from
 /// `offset` of upload buffer `from` to offset `at` of buffer `to` in the
@@ -621,15 +623,17 @@ pub(crate) fn copy_line(frames: f64) {
         let recorded = n(c[..COPY_LIST_COUNT].iter().step_by(2).sum());
         tracing::info!(
             "copy queue CPU per frame: {planned:.3} ms planning, {sent:.3} ms total planning and submission; \
-             {requested:.1} copies requested, {recorded:.1} recorded, {:.1} lists, {:.3} MB uploaded",
+             {requested:.1} copies requested, {recorded:.1} recorded, {:.1} lists, {:.3} MB uploaded \
+             ({:.2} KiB for address tables)",
             n(c[COPY_LIST_COUNT]),
             millions(c[1..COPY_LIST_COUNT].iter().step_by(2).sum()),
+            n(c[2 * CopyClass::Directory as usize + 1]) / 1024.0,
         );
     }
-    let [h, o, t, w] = [CopyClass::Heap, CopyClass::Object, CopyClass::Taken, CopyClass::Pieces].map(class);
+    let [h, o, t, w, d] = [CopyClass::Heap, CopyClass::Object, CopyClass::Taken, CopyClass::Pieces, CopyClass::Directory].map(class);
     tracing::debug!(
         "the copy queue per frame: copies sent (MB) of the fed graphics heap {:.1} ({:.2}), of buffer objects {:.1} \
-         ({:.2}), of taken buffers {:.1} ({:.2}), of pieces {:.1} ({:.2}); {:.1} lists, {:.1} fence \
+         ({:.2}), of taken buffers {:.1} ({:.2}), of pieces {:.1} ({:.2}), of address tables {:.1} ({:.2}); {:.1} lists, {:.1} fence \
          signals; host submissions put behind it {:.1}, of them {:.1} it had not reached",
         h.0,
         h.1,
@@ -639,6 +643,8 @@ pub(crate) fn copy_line(frames: f64) {
         t.1,
         w.0,
         w.1,
+        d.0,
+        d.1,
         n(c[COPY_LIST_COUNT]),
         n(c[COPY_SIGNAL_COUNT]),
         n(waits[0]),
@@ -3810,6 +3816,9 @@ struct Deferred {
     /// What else the list's commands need alive until it has run: a DLSS
     /// feature it evaluated (`crate::dlss`).
     held: Vec<Box<dyn std::any::Any + Send>>,
+    /// The staged address tables and their descriptor versions bound by
+    /// this recording, kept through repeated submissions too.
+    staged_directories: Vec<std::sync::Arc<crate::memory::StagedDirectory>>,
     /// Buffer ranges refreshed since the last title copy (host copy,
     /// address, bytes): refreshing them again would find the same bytes.
     refreshed: FastSet<(usize, usize, usize)>,
@@ -3886,6 +3895,7 @@ impl Deferred {
             kept_ids,
             copies_held,
             held,
+            staged_directories,
             refreshed,
             textures,
             writes,
@@ -3913,6 +3923,7 @@ impl Deferred {
         kept_ids.reuse();
         copies_held.reuse();
         held.reuse();
+        staged_directories.reuse();
         refreshed.reuse();
         textures.reuse();
         writes.reuse();
@@ -7103,6 +7114,51 @@ impl Host {
         }
     }
 
+    /// Uploads changed directory entries before the consuming lists. A
+    /// copy can overwrite only after earlier readers on both queues have
+    /// finished; these are GPU fence waits, not waits on the submit thread.
+    fn stage_memory_directories(
+        &self,
+        runs: &[&HostList],
+        number: u64,
+    ) -> Vec<std::sync::Arc<crate::memory::StagedDirectory>> {
+        let mut directories = Vec::new();
+        if !crate::memory::staging_active() {
+            return directories;
+        }
+        for list in runs {
+            for directory in &list.deferred().staged_directories {
+                if !directories.iter().any(|other| std::sync::Arc::ptr_eq(other, directory)) {
+                    directories.push(directory.clone());
+                }
+            }
+        }
+        for directory in &directories {
+            let Some(upload) = directory.prepare(self) else { continue };
+            for (fence, value) in self.fences.iter().zip(upload.readers) {
+                // SAFETY: live queue and fences. Each value was signalled
+                // by a submission earlier than this one.
+                if value != 0 && unsafe { fence.GetCompletedValue() } < value
+                    && let Err(e) = unsafe { self.copy_queue.Wait(fence, value) }
+                {
+                    fail(format_args!("DelusionUMFIX: the copy queue could not wait for address table readers ({e})"));
+                }
+            }
+            let copies: Vec<_> = upload.spans.iter().map(|span| CopyRef {
+                class: CopyClass::Directory,
+                to: &directory.buffer,
+                from: &upload.buffer,
+                at: span.to,
+                offset: span.from,
+                len: span.len,
+            }).collect();
+            self.copy_send_refs(number, &copies, copies.len());
+            drop(copies);
+            retire_release(upload.bytes, upload.buffer);
+        }
+        directories
+    }
+
     fn send_copy_runs(&self, number: u64, copies: &[CopyRef<'_>], mut runs: Vec<Vec<usize>>, opt: bool) {
         if runs.is_empty() {
             return;
@@ -9910,6 +9966,7 @@ impl Host {
                 self.compute_lists(t, after[crate::queues::GRAPHICS], floor, setup);
             }
         }
+        let staged_directories = self.stage_memory_directories(runs, this_submission);
         if late {
             crate::submitzones::to(crate::submitzones::Place::Execute);
             let signalled = crate::submitzones::host(|| {
@@ -9935,6 +9992,9 @@ impl Host {
                 Ok(sent) => sent,
                 Err(e) => fail(format_args!("a submission sent ahead could not be followed by a signal ({e})")),
             };
+            for directory in staged_directories {
+                directory.read_by(queue, fence);
+            }
             let back = declared_writes(runs);
             let closed = closed_ranges(runs);
             let mut backs = Vec::new();
@@ -11803,6 +11863,13 @@ impl HostList {
     /// running).
     pub(crate) fn hold(&self, thing: Box<dyn std::any::Any + Send>) {
         self.deferred().held.push(thing);
+    }
+
+    pub(crate) fn use_staged_directory(&self, directory: &std::sync::Arc<crate::memory::StagedDirectory>) {
+        let mut deferred = self.deferred();
+        if !deferred.staged_directories.iter().any(|other| std::sync::Arc::ptr_eq(other, directory)) {
+            deferred.staged_directories.push(directory.clone());
+        }
     }
 
     /// The title's occlusion queries on the list (`crate::query`).
