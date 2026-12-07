@@ -411,7 +411,6 @@ pub(crate) fn record_composite(
 ) -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     if !*ON.get_or_init(|| std::env::var_os("LARP_PLANE_COMPOSITE").is_none_or(|v| v != "0"))
-        || crate::hdr::hdr_active()
         || !matches!(format, DXGI_FORMAT_R8G8B8A8_UNORM | DXGI_FORMAT_B8G8R8A8_UNORM | DXGI_FORMAT_R10G10B10A2_UNORM)
         || (u64::from(size[0]) * 9 != u64::from(size[1]) * 16 && fit_ui_aspect(size, ui.0))
     {
