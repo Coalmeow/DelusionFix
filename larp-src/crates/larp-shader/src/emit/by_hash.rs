@@ -452,6 +452,25 @@ pub(super) fn stripped_gone(c: &Container) -> bool {
 
 fn stripped_gone_of(h: u64) -> bool {
     STRIPPED_GONE.contains(&h)
+        && !(tiled_shadow_pairs() && h != TILED_SHADOW_KEEP_FALLBACK && TILED_SHADOW_PAIRS.contains(&h))
+}
+
+/// Bellic's lane-paired tiled shadows, via CNF larp. The default remains
+/// DelusionFix's existing rules; only these hashes change their rule keys.
+const TILED_SHADOW_PAIRS: &[u64] = &[
+    0x804b342cb4b9d1e9,
+    0xf133e35efed2a48a,
+    0x20b78ee12ecdb57d,
+    0xce79e9eba7ae0348,
+    0xfa0bd10a35bfef3c,
+    0x922e1d0ee1e19a85,
+    0xbe6ce5d849d51127,
+];
+const TILED_SHADOW_KEEP_FALLBACK: u64 = 0x804b342cb4b9d1e9;
+
+fn tiled_shadow_pairs() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LARP_TILED_SHADOWS").is_ok_and(|v| v.trim().eq_ignore_ascii_case("pairs")))
 }
 
 /// The hash `c` is known by, as a number (its 16 hex digits).
@@ -466,6 +485,9 @@ pub(super) fn rule(c: &Container) -> Option<Rule> {
 }
 
 fn rule_of(h: u64) -> Option<Rule> {
+    if tiled_shadow_pairs() && TILED_SHADOW_PAIRS.contains(&h) {
+        return Some(Rule::LanePairs);
+    }
     WHOLE.iter().find(|e| e.0 == h).map(|e| e.1)
 }
 

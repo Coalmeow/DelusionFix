@@ -40,6 +40,23 @@ launcher, pipeline-cache layout, and staged directory synchronization.
 - Opt-in watchdog feed during layer-owned stalls (`LARP_FEED_ON_STALL=1`;
   `report` records candidate stalls without writing the heartbeat).
 
+## Follow-up experiments
+
+These changes are separate from the first packaged preview:
+
+- `LARP_RECORD_SIDE=1`: isolate title recording and rendering threads
+  on the fast cores of a hybrid CPU. The prior floating-point setup and
+  default placement remain available.
+- `LARP_SEND_AS_PREPARED=1`: send safe groups of prepared command lists
+  ahead. Grouping stays off when the staged address directory is active,
+  so it does not alter its reader-fence boundaries.
+- `LARP_CARD_WAIT=report|1`: measure release-build GPU waits or bound them
+  and report device removal.
+- `LARP_RECSET_GUARD=report|1`: measure or guard title record-set capacity.
+  Installation requires the recognized title build and matching instruction bytes.
+- `LARP_TILED_SHADOWS=pairs`: test the alternate tiled-shadow form on the
+  affected shader hashes; leave the current rules at default otherwise.
+
 ## Already present
 
 Skodar, stable sampler placement, dynamic shadow bias, the existing wave32
@@ -54,8 +71,6 @@ retained.
 - The archive does not contain the replacement shaders for the water-tile
   shader `1aa247ed3653b616` or the revised local-light shadow HLSL. The
   existing replacements cannot stand in for those revised files.
-- The CNF submission grouping, newer descriptor-shape ring, and recording
-  thread separation need separate integration with DelusionFix's copy and
-  lifetime machinery. The existing implementations are not swapped out.
+- DelusionFix retains its existing descriptor-shape ring and lifetime machinery.
 - The CNF launcher, its updater, settings sharing, and alternate input
   bindings are separate interfaces from the DelusionFix launcher.

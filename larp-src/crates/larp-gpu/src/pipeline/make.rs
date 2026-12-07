@@ -1304,10 +1304,15 @@ pub(super) fn precompile(used_only: bool) -> Result<u64, &'static str> {
         start(task, QUEUED);
     }
     let total = WAITING.load(Ordering::Relaxed) + FINISHED.load(Ordering::Relaxed);
+    let mut next_report = Instant::now();
     while WAITING.load(Ordering::Relaxed) != 0 {
-        let finished = FINISHED.load(Ordering::Relaxed);
-        eprintln!("precompile: {finished}/{total} pipelines processed");
-        std::thread::sleep(Duration::from_secs(5));
+        let now = Instant::now();
+        if now >= next_report {
+            let finished = FINISHED.load(Ordering::Relaxed);
+            eprintln!("precompile: {finished}/{total} pipelines processed");
+            next_report = now + Duration::from_secs(5);
+        }
+        std::thread::sleep(Duration::from_millis(20));
     }
     super::blobs::finish_offline_writes()?;
     report_warmup(started);

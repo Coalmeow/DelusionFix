@@ -38,6 +38,7 @@ pub mod runtime;
 pub mod mapmouse;
 pub mod settings;
 pub mod stallfeed;
+pub mod recguard;
 pub mod vehicle;
 
 pub use host::HostPolicy;

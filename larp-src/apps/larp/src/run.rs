@@ -258,6 +258,10 @@ pub fn run(
     // Keyboard driving and the vehicle camera auto-center switch (both opt-in).
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { larp_hle::vehicle::install(&hash, image.base()) };
+    // The guard checks all of the instructions it relies on after the other hooks.
+    let known = larp_game::hooks::hooks(&hash).is_some();
+    // SAFETY: the title image is mapped, and has not started executing its entry point.
+    unsafe { larp_hle::recguard::install(image.base(), image.info().size_of_image as usize, known) };
     let late = LateDlls {
         host: resolver.host.clone(),
         title_dir: title_dir.to_owned(),

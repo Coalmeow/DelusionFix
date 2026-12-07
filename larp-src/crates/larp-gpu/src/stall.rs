@@ -245,6 +245,15 @@ pub fn our_wait_open() -> bool {
     SLOT[..taken].iter().any(|s| !matches!(Doing::from(s.what.load(Relaxed)), Doing::Nothing | Doing::Idle))
 }
 
+/// The recorded waits and thread stacks before a bounded card wait ends the process.
+#[cfg(not(feature = "diagnostics"))]
+pub(crate) fn stall_stacks_now(why: &str) {
+    say(why);
+    if let Some(dump) = STACKS.get() {
+        dump();
+    }
+}
+
 fn after_s() -> u64 {
     static S: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     *S.get_or_init(|| std::env::var("LARP_STALL_S").ok().and_then(|v| v.parse().ok()).unwrap_or(20))
