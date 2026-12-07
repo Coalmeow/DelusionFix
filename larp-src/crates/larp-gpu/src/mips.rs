@@ -1734,7 +1734,7 @@ impl Store {
         };
         let finished = crate::host::finished();
         self.going.retain(|&(started, at, _)| finished < started || frame < at + GOING_FRAMES);
-        let max_kept = kept_limit();
+        let max_kept = kept_limit(f.target(), kept_limit_override());
         while self.kept_bytes > max_kept {
             if self.drop_oldest(frame).is_none() {
                 break;
@@ -1772,23 +1772,18 @@ impl Store {
     }
 }
 
-/// Default maximum kept mip-texture cache bytes by VRAM tier (configurable via `LARP_KEPT_MAX_MB`).
-fn kept_limit_for_vram(low_vram: bool) -> u64 {
-    if low_vram { 512 << 20 } else { 1024 << 20 }
+/// The community larp 1.2 cap follows the effective device budget.
+fn kept_limit(target: u64, cap: Option<u64>) -> u64 {
+    cap.unwrap_or_else(|| (target / 24).clamp(128 << 20, 512 << 20))
 }
 
-/// Hard ceiling on `Store::kept_bytes` so unreferenced streamed mip textures do not hoard gigabytes
-/// while total process VRAM stays just below `cardmem::Figures::target()`.
-fn kept_limit() -> u64 {
-    static LIMIT: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+/// Preserve the existing override and also accept the community name.
+fn kept_limit_override() -> Option<u64> {
+    static LIMIT: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
     *LIMIT.get_or_init(|| {
-        if let Some(mb) = std::env::var("LARP_KEPT_MAX_MB")
-            .ok()
-            .and_then(|v| v.trim().parse::<u64>().ok())
-        {
-            return mb.saturating_mul(1 << 20);
-        }
-        kept_limit_for_vram(crate::cardmem::low_vram())
+        ["LARP_KEPT_MAX_MB", "LARP_KEPT_MIPS_MB"].into_iter()
+            .find_map(|name| std::env::var(name).ok()?.trim().parse::<u64>().ok())
+            .map(|mb| mb.saturating_mul(1 << 20))
     })
 }
 
@@ -2810,8 +2805,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn kept_cap_scales_with_vram_tier() {
-        assert_eq!(kept_limit_for_vram(true), 512 << 20);
-        assert_eq!(kept_limit_for_vram(false), 1024 << 20);
+    fn kept_cap_tracks_the_budget_unless_explicitly_overridden() {
+        assert_eq!(kept_limit(0, None), 128 << 20);
+        assert_eq!(kept_limit(7680 << 20, None), 320 << 20);
+        assert_eq!(kept_limit(u64::MAX, None), 512 << 20);
+        assert_eq!(kept_limit(7680 << 20, Some(0)), 0);
     }
 }

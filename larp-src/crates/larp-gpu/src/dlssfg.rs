@@ -2228,11 +2228,11 @@ fn present_skodar(window: [u32; 2], plain: bool, wanted: u32) -> bool {
 /// Record Streamline's input-completion token for exactly the textures
 /// tagged for this present. Without a token, use the donor's four-frame
 /// rotation as a fallback, still respecting a recorded list's references.
-pub(crate) fn skodar_presented(success: bool) {
+pub(crate) fn skodar_presented(swap_chain: &IDXGISwapChain3, success: bool) {
     if !skodar_asked() {
         return;
     }
-    let completion = success.then(crate::skodar::presented).flatten().and_then(|(generated, completion)| {
+    let completion = success.then(|| crate::skodar::presented(swap_chain)).flatten().and_then(|(generated, completion)| {
         GENERATED[Generator::Skodar.index()].fetch_add(u64::from(generated), Relaxed);
         completion
     });
@@ -2246,6 +2246,43 @@ pub(crate) fn skodar_presented(success: bool) {
         Some(completion) => !completion.finished(),
         None => present - i.present < COPY_SETS as u64 - 1,
     });
+}
+
+/// CNF larp / larp-frontier's Streamline watchdog. Both Streamline paths
+/// use this: suppression outside the foreground is intentional.
+#[derive(Default)]
+pub(crate) struct StreamlineRecovery {
+    single: u32,
+    tries: u32,
+    next_try: Option<Instant>,
+}
+
+impl StreamlineRecovery {
+    pub(crate) const fn new() -> Self {
+        Self { single: 0, tries: 0, next_try: None }
+    }
+
+    pub(crate) fn retry(&mut self, swap_chain: &IDXGISwapChain3, presented: u32, status: u32) -> bool {
+        use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, GetForegroundWindow};
+        if presented > 1 {
+            *self = Self::default();
+            return false;
+        }
+        // SAFETY: live swap chain and plain Win32 window queries.
+        let foreground = unsafe { swap_chain.GetHwnd().is_ok_and(|window| {
+            let root = GetAncestor(window, GA_ROOT);
+            !root.0.is_null() && root == GetForegroundWindow()
+        }) };
+        self.single = if foreground && status == 0 { self.single.saturating_add(1) } else { 0 };
+        let now = Instant::now();
+        if self.single < 90 || self.next_try.is_some_and(|at| now < at) {
+            return false;
+        }
+        self.single = 0;
+        self.tries = self.tries.saturating_add(1);
+        self.next_try = (self.tries >= 3).then(|| now + Duration::from_secs(30));
+        true
+    }
 }
 
 /// The swap chain's buffers are about to be made again: nothing of ours

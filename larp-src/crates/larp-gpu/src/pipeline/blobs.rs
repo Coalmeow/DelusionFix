@@ -43,6 +43,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -669,6 +670,17 @@ const MAX_WRITER_BYTES: u64 = 128 << 20;
 const MAX_WRITER_JOBS: usize = 1024;
 static WRITER_BYTES: AtomicU64 = AtomicU64::new(0);
 static WRITER_SKIPPED: AtomicU64 = AtomicU64::new(0);
+static OFFLINE: AtomicBool = AtomicBool::new(false);
+static OFFLINE_WRITER: Mutex<()> = Mutex::new(());
+
+/// Unlike gameplay, the offline command can wait for room in the bounded writer.
+pub(super) fn offline_writes() -> Result<(), &'static str> {
+    if store().is_none_or(|s| s.entries.is_none()) {
+        return Err("the driver-scoped pipeline cache is not available");
+    }
+    OFFLINE.store(true, Relaxed);
+    Ok(())
+}
 
 fn reserve_bytes(counter: &AtomicU64, bytes: u64, limit: u64) -> bool {
     counter.fetch_update(Relaxed, Relaxed, |used| {
@@ -680,6 +692,18 @@ fn reserve_bytes(counter: &AtomicU64, bytes: u64, limit: u64) -> bool {
 fn keep(store: &Store, name: &str, blob: Arc<[u8]>, replace: bool) {
     let Some(dir) = &store.entries else { return };
     let bytes = blob.len() as u64;
+    let _offline = OFFLINE.load(Relaxed).then(|| OFFLINE_WRITER.lock().unwrap_or_else(|e| e.into_inner()));
+    if _offline.is_some() && bytes <= MAX_WRITER_BYTES {
+        let until = Instant::now() + Duration::from_secs(30);
+        // Don't wait with the store's pending map locked: the writer must
+        // be able to remove a pending blob to give back its space.
+        while (WRITER_BYTES.load(Relaxed) + bytes > MAX_WRITER_BYTES
+            || COUNTS.queue.load(Relaxed) as usize >= MAX_WRITER_JOBS)
+            && Instant::now() < until
+        {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
     if !reserve_bytes(&WRITER_BYTES, bytes, MAX_WRITER_BYTES) {
         WRITER_SKIPPED.fetch_add(1, Relaxed);
         return;
@@ -817,6 +841,17 @@ pub(crate) fn end() {
         std::thread::sleep(Duration::from_millis(10));
     }
     say("the end");
+}
+
+pub(super) fn finish_offline_writes() -> Result<(), &'static str> {
+    let until = Instant::now() + Duration::from_secs(30);
+    while COUNTS.queue.load(Relaxed) != 0 && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    if COUNTS.queue.load(Relaxed) != 0 || WRITER_SKIPPED.load(Relaxed) != 0 || COUNTS.write_failed.load(Relaxed) != 0 {
+        return Err("some pipeline blobs were not saved; rerun precompile to resume");
+    }
+    Ok(())
 }
 
 /// The counts' line, said `at` a save of the list, the end, or the

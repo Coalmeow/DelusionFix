@@ -177,8 +177,15 @@ fn look() -> (Option<Figures>, u64) {
     if l.figures.is_some_and(|f| f.used > f.target()) {
         add(LOOKS_OVER, 1);
     }
-    (l.figures, l.heaps)
+    let result = (l.figures, l.heaps);
+    drop(l);
+    let spares = if result.0.is_some_and(|f| f.used <= f.target()) { 64 } else { SPARES_TIGHT };
+    crate::texheap::keep_spares(spares);
+    result
 }
+
+/// Keep only a couple of empty blocks per streamed-texture pool under pressure.
+pub(crate) const SPARES_TIGHT: usize = 2;
 
 /// The card's memory as the layer goes by it this frame; `None`: the
 /// system reports no figures.
@@ -369,9 +376,9 @@ pub(crate) fn line(a: &crate::hostmem::Account, kept: u64) -> String {
     let named: u64 = by.iter().sum();
     by[Class::Required as usize] += f.used.saturating_sub(named);
     let classes = CLASSES.iter().map(|&(class, name)| format!("{name} {}", mb(by[class as usize]))).collect::<Vec<_>>().join(", ");
-    let heaps = crate::texheap::blocks().map_or(String::new(), |[blocks, pooled, all]| {
+    let heaps = crate::texheap::blocks().map_or(String::new(), |[blocks, pooled, all, spare]| {
         format!(
-            "; the streamed textures' heaps: {blocks} of {} MB, {} MB in heaps of one texture",
+            "; the streamed textures' heaps: {blocks} of {} MB ({spare} empty), {} MB in heaps of one texture",
             mb(crate::texheap::block_size()),
             mb(all.saturating_sub(pooled))
         )

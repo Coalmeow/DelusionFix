@@ -13768,11 +13768,11 @@ impl Host {
                 }
                 let result = p.swap_chain.Present(0, present_flags());
                 presented(result);
-                if streamline {
-                    crate::slfg::after_present();
+                if streamline && result.is_ok() {
+                    crate::slfg::after_present(&p.swap_chain);
                 }
                 // Skodar: what Streamline's swap chain made of the present.
-                crate::dlssfg::skodar_presented(result.is_ok());
+                crate::dlssfg::skodar_presented(&p.swap_chain, result.is_ok());
                 if flown != 0 {
                     present_ahead(flown, air, called.elapsed());
                 }

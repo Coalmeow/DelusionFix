@@ -143,11 +143,35 @@ static API: OnceLock<Result<Api, String>> = OnceLock::new();
 static WANTED: AtomicU8 = AtomicU8::new(Mode::On as u8);
 static GIVEN: AtomicU8 = AtomicU8::new(NONE);
 static ACTIVE: AtomicBool = AtomicBool::new(false);
+static FRAME_CAP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static LIMIT_GIVEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 const NONE: u8 = u8::MAX;
 
 /// Asks for `mode`, from any thread at any time.
 pub fn set(mode: Mode) {
     WANTED.store(mode as u8, Relaxed);
+}
+
+/// CNF's opt-in Reflex limiter. The title's own cap remains intact.
+pub fn set_frame_cap(fps: f64) {
+    static ON: OnceLock<bool> = OnceLock::new();
+    if *ON.get_or_init(|| std::env::var_os("LARP_REFLEX_LIMIT").is_some_and(|v| v == "1")) {
+        FRAME_CAP.store(fps as u32, Relaxed);
+    }
+}
+
+fn wanted_limit(mode: u8) -> u32 {
+    let cap = FRAME_CAP.load(Relaxed);
+    if cap == 0 || mode == Mode::Off as u8 {
+        return 0;
+    }
+    // Both Streamline backends count generated presents in the limiter.
+    let generated = if crate::skodar::reflex_ready() {
+        crate::skodar::generating()
+    } else {
+        crate::slfg::generating()
+    };
+    (1_000_000.0 / (f64::from(cap) * f64::from(generated + 1))).round() as u32
 }
 
 /// For the settings menu: how the mode stands now.
@@ -179,8 +203,8 @@ fn wanted_now() -> u8 {
 // (`crate::skodar`), else the Streamline backend's (`crate::slfg`); only one
 // of them is in.
 
-fn streamline_mode(mode: u32) -> i32 {
-    if crate::skodar::reflex_ready() { crate::skodar::reflex_mode(mode, 0) } else { crate::slfg::reflex_set(mode) }
+fn streamline_mode(mode: u32, limit: u32) -> i32 {
+    if crate::skodar::reflex_ready() { crate::skodar::reflex_mode(mode, limit) } else { crate::slfg::reflex_set(mode, limit) }
 }
 
 fn streamline_marker(frame: u64, kind: u32) -> i32 {
@@ -193,7 +217,7 @@ fn streamline_sleep(frame: u64) -> i32 {
 
 fn api() -> Option<&'static Api> {
     let wanted = wanted_now();
-    if GIVEN.load(Relaxed) != wanted {
+    if GIVEN.load(Relaxed) != wanted || LIMIT_GIVEN.load(Relaxed) != wanted_limit(wanted) {
         give(wanted);
     }
     if ACTIVE.load(Relaxed) { API.get()?.as_ref().ok() } else { None }
@@ -204,7 +228,8 @@ fn api() -> Option<&'static Api> {
 fn give(wanted: u8) {
     static GIVING: Mutex<()> = Mutex::new(());
     let _one = GIVING.lock().unwrap_or_else(PoisonError::into_inner);
-    if GIVEN.load(Relaxed) == wanted {
+    let limit = wanted_limit(wanted);
+    if GIVEN.load(Relaxed) == wanted && LIMIT_GIVEN.load(Relaxed) == limit {
         return;
     }
     let on = wanted != Mode::Off as u8;
@@ -224,7 +249,7 @@ fn give(wanted: u8) {
                 version: version::<SleepMode>(),
                 low_latency: u8::from(on),
                 boost: u8::from(boost),
-                minimum_interval_us: 0,
+                minimum_interval_us: limit,
                 use_markers: 1,
                 use_min_queue_time: 0,
                 reserved: [0; 30],
@@ -233,7 +258,7 @@ fn give(wanted: u8) {
             // names. The mode is the device's: a swap chain made later
             // takes it.
             let status = if api.streamline {
-                streamline_mode(u32::from(on) + u32::from(boost))
+                streamline_mode(u32::from(on) + u32::from(boost), limit)
             } else {
                 unsafe { (api.set_sleep_mode)(api.device as *mut c_void, &mut mode) }
             };
@@ -253,6 +278,7 @@ fn give(wanted: u8) {
         }
     };
     ACTIVE.store(active, Relaxed);
+    LIMIT_GIVEN.store(limit, Relaxed);
     GIVEN.store(wanted, Relaxed);
 }
 

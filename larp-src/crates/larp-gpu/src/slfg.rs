@@ -588,12 +588,12 @@ fn index(frame: u64) -> u32 {
 // marker kinds: SL's PCL markers are NVAPI's).
 
 /// `slReflexSetOptions`: 0 off, 1 low latency, 2 with boost. The SL result.
-pub(crate) fn reflex_set(mode: u32) -> i32 {
+pub(crate) fn reflex_set(mode: u32, frame_limit_us: u32) -> i32 {
     let Some(set) = FUNCTIONS.get().and_then(|f| f.reflex_set_options) else { return -1 };
     let options = abi::ReflexOptions {
         base: abi::BaseStructure::new(abi::REFLEX_OPTIONS, 1),
         mode,
-        frame_limit_us: 0,
+        frame_limit_us,
         use_markers_to_optimize: false,
         virtual_key: 0,
         id_thread: 0,
@@ -769,7 +769,7 @@ unsafe extern "C" fn present_error(error: *const i32) {
 }
 
 /// After the present: what DLSS-G says it showed.
-pub(crate) fn after_present() {
+pub(crate) fn after_present(swap_chain: &windows::Win32::Graphics::Dxgi::IDXGISwapChain3) {
     if !live() {
         return;
     }
@@ -793,6 +793,13 @@ pub(crate) fn after_present() {
             status = format_args!("{:#x}", state.status),
             "Streamline: DLSS Frame Generation status changed (0 ok, 1 output too small, 2 Reflex not seen, 4 HDR format, 8 constants invalid, 16 back buffer index not asked)"
         );
+    }
+    static RECOVERY: Mutex<crate::dlssfg::StreamlineRecovery> = Mutex::new(crate::dlssfg::StreamlineRecovery::new());
+    if RECOVERY.lock().unwrap_or_else(|e| e.into_inner())
+        .retry(swap_chain, state.num_frames_actually_presented, state.status)
+    {
+        tracing::info!("Streamline: generation stopped adding frames in the foreground; restarting DLSS-G");
+        resizing();
     }
 }
 
@@ -819,6 +826,13 @@ pub(crate) fn resizing() {
 /// generated).
 pub fn shown_per_frame() -> u32 {
     if live() { FG_PER.load(Relaxed) } else { 1 }
+}
+
+pub(crate) fn generating() -> u32 {
+    if !live() {
+        return 0;
+    }
+    STATE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map_or(0, |s| s.generated)
 }
 
 /// For the layer's menu: what Streamline does, or why it does not.

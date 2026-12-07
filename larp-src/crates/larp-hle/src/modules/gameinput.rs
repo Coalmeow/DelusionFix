@@ -157,22 +157,37 @@ impl PadState {
 /// something since the start.
 static HOST_PAD_USED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-struct PadActivity([AtomicU64; PADS]);
+struct PadActivity {
+    until: [AtomicU64; PADS],
+    stick_down: [std::sync::atomic::AtomicBool; PADS],
+}
 
 impl PadActivity {
-    const fn new() -> Self { Self([const { AtomicU64::new(0) }; PADS]) }
-
-    fn observe(&self, slot: usize, pad: &PadState, now: u64) {
-        if pad.pressed() {
-            self.0[slot].store(now.saturating_add(300_000), Ordering::Relaxed);
+    const fn new() -> Self {
+        Self {
+            until: [const { AtomicU64::new(0) }; PADS],
+            stick_down: [const { std::sync::atomic::AtomicBool::new(false) }; PADS],
         }
     }
 
-    fn gone(&self, slot: usize) { self.0[slot].store(0, Ordering::Relaxed); }
+    fn observe(&self, slot: usize, pad: &PadState, now: u64) {
+        // Apply the CNF rising-edge rule to both XInput and native HID pads.
+        let pushed = [pad.left_x, pad.left_y, pad.right_x, pad.right_y].iter().any(|v| v.abs() > 0.5);
+        let was_pushed = self.stick_down[slot].swap(pushed, Ordering::Relaxed);
+        let new_stick = pushed && !was_pushed;
+        if new_stick || pad.buttons != 0 || pad.left_trigger > 0.25 || pad.right_trigger > 0.25 {
+            self.until[slot].store(now.saturating_add(300_000), Ordering::Relaxed);
+        }
+    }
+
+    fn gone(&self, slot: usize) {
+        self.until[slot].store(0, Ordering::Relaxed);
+        self.stick_down[slot].store(false, Ordering::Relaxed);
+    }
 
     fn maps_keys(&self, mode: mouse::ControlsMode, ever_used: bool, now: u64) -> bool {
         match mode {
-            mouse::ControlsMode::Auto => !self.0.iter().any(|until| now < until.load(Ordering::Relaxed)),
+            mouse::ControlsMode::Auto => !self.until.iter().any(|until| now < until.load(Ordering::Relaxed)),
             mouse::ControlsMode::Mnk => true,
             // Preserve the legacy keyboard stand-in in pad mode.
             mouse::ControlsMode::Pad => !ever_used,
@@ -207,6 +222,17 @@ fn idle_or_disconnected_pads_hand_mapped_input_back_without_stealing_it_from_ano
     activity.gone(1);
     assert!(activity.maps_keys(Auto, true, 610_001));
     assert!(!activity.maps_keys(Pad, true, 610_001));
+}
+
+#[cfg(test)]
+#[test]
+fn a_held_stick_does_not_keep_renewing_controller_priority() {
+    let activity = PadActivity::new();
+    let pad = PadState { left_x: 0.8, ..Default::default() };
+    activity.observe(0, &pad, 100);
+    activity.observe(0, &pad, 290_100);
+    assert!(!activity.maps_keys(mouse::ControlsMode::Auto, true, 300_099));
+    assert!(activity.maps_keys(mouse::ControlsMode::Auto, true, 300_100));
 }
 /// Per host slot: the times the host's state for it changed (its packet
 /// number), since the last report.
@@ -262,7 +288,10 @@ impl Packets {
 
     /// `slot` was found empty: the next pad there starts a count of its own.
     fn gone(&mut self, slot: usize) {
-        if self.packet[slot].take().is_some() { ACTIVITY.gone(slot); }
+        if self.packet[slot].take().is_some() {
+            self.down[slot] = 0;
+            ACTIVITY.gone(slot);
+        }
     }
 }
 

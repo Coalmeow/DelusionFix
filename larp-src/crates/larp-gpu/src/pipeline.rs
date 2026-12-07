@@ -999,6 +999,11 @@ pub fn use_pipeline_cache(dir: std::path::PathBuf) {
     blobs::use_pipeline_cache(dir);
 }
 
+/// Rebuilds recorded pipelines into the normal cache without running the title.
+pub fn precompile(used_only: bool) -> Result<u64, &'static str> {
+    make::precompile(used_only)
+}
+
 /// The pipeline cache folder, if there is one.
 pub(crate) fn cache_dir() -> Option<&'static std::path::PathBuf> {
     blobs::dir()

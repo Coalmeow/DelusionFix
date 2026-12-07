@@ -1267,6 +1267,53 @@ fn listed() {
     progress(started);
 }
 
+/// CNF larp's offline warmup for an existing catalog, using our guarded
+/// pipeline workers and adapter-scoped blob cache.
+pub(super) fn precompile(used_only: bool) -> Result<u64, &'static str> {
+    let list = super::created::list();
+    if list.is_empty() {
+        return Err("no recorded pipeline catalog; launch the title once to collect its pipeline recipes");
+    }
+    crate::host::host().ok_or("could not initialize a D3D12 device")?;
+    super::blobs::offline_writes()?;
+    if !workers() {
+        return Err("could not start the pipeline workers");
+    }
+    let used = super::created::keys(super::created::USED);
+    let variants = super::created::keys(super::created::QUAD);
+    let bytes = super::created::container_bytes();
+    let mut stored = super::created::ListedShaders::new(&bytes);
+    let mut tasks = Vec::new();
+    for record in &list {
+        let Some(shaders) = record.shaders.iter().map(|(stage, hash)| stored.resolve(stage, hash)).collect::<Option<Vec<_>>>()
+        else { continue };
+        let task = shared(Pending::new(shaders, record.graphics()));
+        let drawn = used.contains(task.key());
+        if used_only && !drawn && !task.computes() {
+            continue;
+        }
+        let priority = if task.computes() { 0 } else if drawn { 1 } else { 2 };
+        if !task.computes() && variants.contains(task.key()) {
+            tasks.push((priority, shared(Pending::quad_of(&task))));
+        }
+        tasks.push((priority, task));
+    }
+    tasks.sort_by_key(|(priority, _)| *priority);
+    let started = Instant::now();
+    for (_, task) in &tasks {
+        start(task, QUEUED);
+    }
+    let total = WAITING.load(Ordering::Relaxed) + FINISHED.load(Ordering::Relaxed);
+    while WAITING.load(Ordering::Relaxed) != 0 {
+        let finished = FINISHED.load(Ordering::Relaxed);
+        eprintln!("precompile: {finished}/{total} pipelines processed");
+        std::thread::sleep(Duration::from_secs(5));
+    }
+    super::blobs::finish_offline_writes()?;
+    report_warmup(started);
+    Ok(FINISHED.load(Ordering::Relaxed))
+}
+
 /// What the start makes before the title's world (`LARP_WARM`):
 /// - `all` (default): every listed and created pipeline is compiled at first
 ///   launch (released once its blob is on disk), so subsequent runs load fast

@@ -1,0 +1,60 @@
+# CNF December 7 integration
+
+This local integration uses `CNF-larp-source-2026-12-07.zip` (CNF larp with the
+larp-dilih and community ports). The integration branch starts from the
+DelusionTestLab Skodar and VRAM changes. DelusionFix retains its own settings,
+launcher, pipeline-cache layout, and staged directory synchronization.
+
+## Ported in this batch
+
+- BCPack AVX2 lanes and the scalar fallback, with the original byte-for-byte
+  tests.
+- Cancellation of queued uploads for released geometry allocations, keyed by
+  allocation generation; a submission's upload budget retains bytes that
+  recorders have reserved but not queued yet.
+- DLSS history reset after a missed evaluation and an optional game TAA bypass.
+- Even frame starts (`LARP_EVEN_PACING=1`), an optional Reflex frame limiter
+  (`LARP_REFLEX_LIMIT=1`), and a foreground-aware recovery check in both
+  Streamline backends.
+- A cap on kept mip levels based on the effective VRAM budget; the existing
+  `LARP_KEPT_MAX_MB` override takes precedence over `LARP_KEPT_MIPS_MB`.
+- Retention of a bounded number of empty texture heap blocks, with trimming
+  under VRAM pressure, without changing DelusionFix's smaller heap blocks.
+- NVIDIA driver-cache working-set trimming across the whole session, with
+  `LARP_DRIVER_CACHE_PRESSURE_MB=0` disabling repeat trims under RAM pressure.
+- `larp precompile` and `larp precompile --used-only`, using the normal
+  guarded workers and driver-scoped cache. The command needs a catalog from
+  an earlier run and can resume from successfully saved pipeline blobs.
+- Local-light whole-wave rules and the fast path for a resource descriptor
+  joined after a per-lane branch; DelusionFix's existing shadow rules stay.
+- Low soft shadows when the player leaves them at default, and minimum blur
+  for the title's broken zero-blur path (`LARP_MOTION_BLUR_ZERO=1` overrides).
+- Bink startup skipping that lets later mission and world movies play.
+- GPU-side clearing for the shallow-water simulation.
+- Controller ownership that responds to a new stick push but does not keep
+  renewing priority while a stick is held; applies to XInput and native HID.
+- XMA frame reassembly across input buffers (`LARP_XMA_CARRY=0` disables it),
+  preserving DelusionFix's PCM reuse and context-to-context overlap carry.
+
+## Already present
+
+Skodar, stable sampler placement, dynamic shadow bias, the existing wave32
+lighting rules, white-screen recovery, pipeline wait budgets, DLSS preset
+selection by environment, oversize indirect dispatch splitting, the RAM floor,
+the loading watchdog, first person, DualSense effects and denormal handling
+were already present. Existing copies and shader-building optimizations are
+retained.
+
+## Remaining
+
+- The archive does not contain the replacement shaders for the water-tile
+  shader `1aa247ed3653b616` or the revised local-light shadow HLSL. The
+  existing replacements cannot stand in for those revised files.
+- The CNF submission grouping, newer descriptor-shape ring, and recording
+  thread separation need separate integration with DelusionFix's copy and
+  lifetime machinery. The existing implementations are not swapped out.
+- The new audio mixer effects and per-stream DSP scheduling are separate
+  from the XMA seam fix. Keep compatibility with DelusionFix's stereo and
+  512-frame DSP paths when porting them.
+- The CNF launcher, its updater, settings sharing, and alternate input
+  bindings are separate interfaces from the DelusionFix launcher.

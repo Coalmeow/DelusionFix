@@ -793,7 +793,18 @@ pub unsafe fn applying(block: *mut u8) {
         let Some(was) = (unsafe { get(block, o.def.target) }) else {
             continue;
         };
-        match o.written() {
+        let mut written = o.written();
+        if written.is_none() {
+            if o.def.key == "shadow_soft_shadows" && was > 0.0 {
+                written = Some(0.0);
+            } else if o.def.key == "taa" && bypass_game_taa() && larp_gpu::dlss::external_active() {
+                written = Some(0.0);
+            }
+        }
+        if o.def.env == Some("LARP_FRAME_RATE") {
+            larp_gpu::reflex::set_frame_cap(written.unwrap_or(was));
+        }
+        match written {
             None => o.title = Some(was),
             Some(v) => {
                 if first {
@@ -817,6 +828,8 @@ pub unsafe fn applying(block: *mut u8) {
             }
         }
     }
+    // SAFETY: the caller supplies the complete writable settings block.
+    unsafe { apply_motion_blur_floor(block) };
     if first {
         println!(
             "settings       the title's first settings apply: {}",
@@ -826,6 +839,37 @@ pub unsafe fn applying(block: *mut u8) {
                 format!("ours put in: {}", ours.join(", "))
             }
         );
+    }
+}
+
+fn bypass_game_taa() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("LARP_BYPASS_GAME_TAA").is_some_and(|v| v == "1"))
+}
+
+/// CNF larp's zero-blur workaround: keep the title's working path with the
+/// minimum blur instead of leaving the picture broken with a zero input.
+unsafe fn apply_motion_blur_floor(block: *mut u8) {
+    static KEEP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *KEEP.get_or_init(|| std::env::var_os("LARP_MOTION_BLUR_ZERO").is_some_and(|v| v == "1")) {
+        return;
+    }
+    static TARGETS: std::sync::OnceLock<Option<[Target; 3]>> = std::sync::OnceLock::new();
+    let Some([on, limit, scale]) = *TARGETS.get_or_init(|| {
+        let target = |key| SETTINGS.iter().find(|d| d.key == key).map(|d| d.target);
+        Some([target("motion_blur")?, target("motion_blur_limit")?, target("motion_blur_scale")?])
+    }) else { return };
+    // SAFETY: these settings name fields in the caller's settings block.
+    let values = unsafe { (get(block, on), get(block, limit), get(block, scale)) };
+    if let (Some(o), Some(l), Some(s)) = values
+        && !(o > 0.0 && l > 0.0 && s > 0.0)
+    {
+        // SAFETY: the fields read above are writable for this call.
+        unsafe {
+            put(block, on, 1.0);
+            put(block, limit, 1.0);
+            put(block, scale, 0.1);
+        }
     }
 }
 

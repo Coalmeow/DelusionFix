@@ -41,7 +41,7 @@ use std::sync::{Mutex, OnceLock};
 use windows::Win32::Graphics::Direct3D12::{
     D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_COMMAND_QUEUE_DESC, ID3D12CommandQueue, ID3D12Device, ID3D12Fence, ID3D12Resource,
 };
-use windows::Win32::Graphics::Dxgi::IDXGIFactory2;
+use windows::Win32::Graphics::Dxgi::{IDXGIFactory2, IDXGISwapChain3};
 use windows::core::Interface;
 
 const INTERPOSER: &str = "sl.interposer.dll";
@@ -762,7 +762,7 @@ impl InputCompletion {
 
 /// After a successful present: update the displayed-frame count and get
 /// the fence that guards the inputs associated with this present.
-pub(crate) fn presented() -> Option<(u32, Option<InputCompletion>)> {
+pub(crate) fn presented(swap_chain: &IDXGISwapChain3) -> Option<(u32, Option<InputCompletion>)> {
     if !ready() || !given().on {
         return None;
     }
@@ -796,6 +796,13 @@ pub(crate) fn presented() -> Option<(u32, Option<InputCompletion>)> {
         fence: fence.clone(),
         value: state.last_present_inputs_processing_completion_fence_value,
     });
+    static RECOVERY: Mutex<crate::dlssfg::StreamlineRecovery> = Mutex::new(crate::dlssfg::StreamlineRecovery::new());
+    if RECOVERY.lock().unwrap_or_else(|e| e.into_inner())
+        .retry(swap_chain, state.num_frames_actually_presented, state.status)
+    {
+        tracing::info!("Skodar: generation stopped adding frames in the foreground; restarting DLSS-G");
+        resizing();
+    }
     Some((generated, completion))
 }
 
