@@ -157,6 +157,10 @@ The complete Rust source code for both `larp-src/` and `larp-gpu-fixer/` is incl
 
 ## Summary of Fixes Included
 
+### Local v1.5.2-cpu.3
+- **Memory tracking:** Searches already-queried write-watch ranges by address and processes only dirty spans in guarded views, avoiding allocations for clean ranges.
+- **CPU overhead:** Includes the descriptor-retirement cursor, reuses the streaming allocator's pending-block storage, looks up shader replacements without allocating hash strings, and shares one drain path for graphics-heap uploads.
+
 ### Local v1.5.2-cpu.2
 - **Windows NVIDIA shadow cache ([upstream #1858](https://github.com/larpcity/larp/pull/1858)):** Initializes the title's static samplers in a fixed order and gives their affected pipeline blobs new cache keys. Expect a one-time rebuild of those pipelines; subsequent launches can reuse the new blobs.
 - **Wave32 lighting and reflections ([upstream #1691](https://github.com/larpcity/larp/pull/1691)):** Ports the reflection, probe and shadow-mask shader rules and preserves the title's default TAA value with external upscalers.

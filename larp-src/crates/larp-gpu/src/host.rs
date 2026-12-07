@@ -6837,16 +6837,7 @@ impl Host {
             }
             let heap_start = copies.len();
             if let Some((ref queued, ref buffer)) = heap {
-                for q in queued {
-                    copies.push(CopyRef {
-                        class: CopyClass::Heap,
-                        to: buffer,
-                        from: &q.buffer,
-                        offset: q.offset,
-                        at: q.at,
-                        len: q.len,
-                    });
-                }
+                copies.extend(queued.iter().map(|q| q.copy_to(buffer)));
             }
             self.copy_send_refs(number, &copies, heap_start);
             drop(copies);
@@ -7066,7 +7057,9 @@ impl Host {
         self.copy_send_refs(number, &refs, refs.len());
     }
 
-    fn copy_send_refs(&self, number: u64, copies: &[CopyRef<'_>], heap_start: usize) {
+    /// Submits borrowed uploads kept by the caller. `heap_start` is where
+    /// the compactable fed-heap uploads start, or `copies.len()` if none.
+    pub(crate) fn copy_send_refs(&self, number: u64, copies: &[CopyRef<'_>], heap_start: usize) {
         let _zone = larp_tracy::zone!("copy_send");
         let requested = copies.len();
         if requested == 0 {
