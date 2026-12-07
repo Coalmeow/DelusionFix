@@ -49,6 +49,20 @@ pub(crate) fn pretend_pascal() -> bool {
     })
 }
 
+/// Whether allocations may use CPU-mapped VRAM. Hiding it for an A/B run
+/// leaves the card's shader, ray tracing and descriptor capabilities intact.
+pub(crate) fn cpu_visible_vram_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        let enabled = std::env::var_os("LARP_CPU_VISIBLE_VRAM").is_none_or(|value| value != "0");
+        if !enabled {
+            crate::nvapi::note_status("disabled by LARP_CPU_VISIBLE_VRAM=0");
+            tracing::info!("card memory the CPU maps: disabled by LARP_CPU_VISIBLE_VRAM=0");
+        }
+        enabled
+    })
+}
+
 /// `SFI0` feature bits of a DXIL container the layer checks against the card.
 const SFI0_STENCIL_REF: u64 = 0x200;
 const SFI0_BARYCENTRICS: u64 = 0x2_0000;

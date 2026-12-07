@@ -201,7 +201,7 @@
     "setting.first_person.label": "Widok z pierwszej osoby",
     "setting.frame_generation.about": "Dodatkowe klatki generowane między klatkami gry: 1 do 3 (2x do 4x; FSR robi 1). Wymaga DLSS lub FSR.",
     "setting.frame_generation.label": "Generowanie klatek",
-    "setting.frame_generator.about": "Generator klatek pośrednich: NVIDIA DLSS lub AMD FSR. Działa z każdym upscalerem.",
+    "setting.frame_generator.about": "Generator klatek pośrednich: NVIDIA DLSS lub AMD FSR. Działa z każdym upscalerem. Skodar: generowanie klatek NVIDIA DLSS przez Streamline, który sam wyświetla i taktuje klatki (RTX 40/50; zmiana na Skodar lub z niego działa od następnego uruchomienia).",
     "setting.frame_generator.label": "Generator klatek",
     "setting.frame_rate.about": "Docelowa liczba klatek na sekundę: ustawia interwał klatki i minimalny krok zegara gry.",
     "setting.frame_rate.label": "Limit klatek",

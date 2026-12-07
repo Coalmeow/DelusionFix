@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use larp_shader::emit::MEMORY_PAGES;
 use windows::Win32::Graphics::Direct3D12::{ID3D12DescriptorHeap, ID3D12Resource};
@@ -18,13 +18,6 @@ use super::COPIES;
 
 const ENTRY_BYTES: usize = size_of::<[u32; 2]>();
 static ACTIVE: AtomicBool = AtomicBool::new(false);
-
-pub(super) fn enabled() -> bool {
-    // On by default in DelusionUMFIX, including hosts with ReBAR so the
-    // staged route can be compared on the same hardware.
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LARP_STAGED_MEMORY_DIRECTORY").is_none_or(|v| v != "0"))
-}
 
 pub(crate) fn active() -> bool {
     ACTIVE.load(Ordering::Acquire)
@@ -215,7 +208,14 @@ mod tests {
     #[test]
     #[ignore = "requires a native D3D12 device; runs the real host submission path"]
     fn submitted_lists_get_their_own_staged_directory_and_latest_updates() {
+        use windows::Win32::Graphics::Direct3D12::{
+            D3D12_HEAP_PROPERTIES, D3D12_HEAP_TYPE_DEFAULT, D3D12_RANGE,
+        };
+
         let host = crate::host::host().expect("D3D12 device");
+        if std::env::var_os("LARP_CPU_VISIBLE_VRAM").is_some_and(|value| value == "0") {
+            assert!(host.card_mapped_buffer(Pool::Bind, 4096).is_none());
+        }
         let title_heap = crate::descriptor::test_view_heap();
         let heap = title_heap.host().expect("shader-visible heap");
         let old = StagedDirectory::new(host, heap).expect("first directory");
@@ -224,17 +224,29 @@ mod tests {
         assert_ne!(old.gpu, new.gpu);
 
         let readback = |directory: &Arc<StagedDirectory>| {
-            let (result, data) = host.shared_buffer(Pool::ReadBack, 3 * ENTRY_BYTES as u64).expect("readback buffer");
+            let mut properties = D3D12_HEAP_PROPERTIES::default();
+            // SAFETY: a live committed buffer and writable output.
+            unsafe { directory.buffer.GetHeapProperties(Some(&mut properties), None) }.unwrap();
+            assert_eq!(properties.Type, D3D12_HEAP_TYPE_DEFAULT);
+            let size = 3 * ENTRY_BYTES;
+            let result = host.read_back_buffer(Pool::ReadBack, size as u64).expect("readback buffer");
             let list = host.new_list().expect("reader list");
             list.use_staged_directory(directory);
             list.keep(&result);
             // SAFETY: an open list and live buffers; the source has at
             // least three entries, and the destination was sized for them.
-            unsafe { list.list.CopyBufferRegion(&result, 0, &directory.buffer, 0, 3 * ENTRY_BYTES as u64) };
+            unsafe { list.list.CopyBufferRegion(&result, 0, &directory.buffer, 0, size as u64) };
             list.close();
             host.execute(&[&list]);
-            // SAFETY: the synchronous submission has finished writing.
-            let words = unsafe { data.cast::<[[u32; 2]; 3]>().read_unaligned() };
+            // SAFETY: the synchronous submission has finished writing the
+            // entire range. The CPU reads it but does not write to it.
+            let words = unsafe {
+                let mut data = std::ptr::null_mut();
+                result.Map(0, Some(&D3D12_RANGE { Begin: 0, End: size }), Some(&mut data)).unwrap();
+                let words = data.cast::<[[u32; 2]; 3]>().read_unaligned();
+                result.Unmap(0, Some(&D3D12_RANGE::default()));
+                words
+            };
             list.release();
             words
         };

@@ -65,10 +65,16 @@ macro_rules! once {
 
 /// Whether DLSS frame generation goes through Streamline: only with
 /// `LARP_FG_BACKEND=streamline` (or `sl`). Unset or anything else: larp's
-/// own NGX path, on Windows and under Wine alike.
+/// own NGX path, on Windows and under Wine alike. Off while Skodar is the
+/// frame generator ([`crate::skodar`] loads Streamline itself, and only one
+/// of them may).
 pub fn backend_streamline() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
+        if crate::dlssfg::skodar_asked() {
+            tracing::info!("frame generation: Skodar is the frame generator; LARP_FG_BACKEND's Streamline backend stays off");
+            return false;
+        }
         let on = std::env::var("LARP_FG_BACKEND")
             .ok()
             .map(|v| v.trim().to_ascii_lowercase())
@@ -216,7 +222,7 @@ fn load_and_init() -> Result<(), String> {
     if std::env::var("LARP_STREAMLINE_VERIFY").is_ok_and(|v| v.trim() == "0") {
         tracing::warn!("Streamline: the interposer's signature is not checked (LARP_STREAMLINE_VERIFY=0)");
     } else {
-        verify_signature(&path)?;
+        verify_signature(&path).map_err(|why| format!("{why}; LARP_STREAMLINE_VERIFY=0 skips the check"))?;
     }
     let loaded = load(&path)?;
     let _ = SL.set(loaded);
@@ -356,7 +362,7 @@ fn wide(path: &Path) -> Vec<u16> {
 }
 
 /// The interposer is NVIDIA's, by its Authenticode signature.
-fn verify_signature(path: &Path) -> Result<(), String> {
+pub(crate) fn verify_signature(path: &Path) -> Result<(), String> {
     use windows_sys::Win32::Security::WinTrust::*;
     let file = wide(path);
     let mut info = WINTRUST_FILE_INFO {
@@ -385,7 +391,7 @@ fn verify_signature(path: &Path) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!(
-            "{} is not validly signed ({:#x}; LARP_STREAMLINE_VERIFY=0 skips the check)",
+            "{} is not validly signed ({:#x})",
             path.display(),
             code as u32
         ))

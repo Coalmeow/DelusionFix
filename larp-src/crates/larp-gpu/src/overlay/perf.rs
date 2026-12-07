@@ -56,6 +56,12 @@ pub(crate) fn presented() {
     PRESENTS.fetch_add(1, Ordering::Relaxed);
 }
 
+/// Frames Streamline's swap chain showed beyond the present just made
+/// (Skodar's generated ones, `crate::skodar`).
+pub(crate) fn presented_more(frames: u64) {
+    PRESENTS.fetch_add(frames, Ordering::Relaxed);
+}
+
 /// The frame line's figures of its last second, as f32 bits (NaN before
 /// the first): the card's busy share in percent, and the megabytes of title
 /// memory a frame copied.

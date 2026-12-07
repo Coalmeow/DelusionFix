@@ -211,8 +211,27 @@ pub(crate) struct Ready {
     pub(crate) base: u32,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DirectoryMode {
+    /// Map the directory in VRAM if possible, otherwise stage it there.
+    Auto,
+    /// Use the standard mapped table, allowing a system-memory fallback.
+    Legacy,
+    /// Force the staged path for comparison on the same hardware.
+    Staged,
+}
+
 impl Memory {
     fn new() -> Option<Memory> {
+        let mode = match std::env::var("LARP_STAGED_MEMORY_DIRECTORY").as_deref().map(str::trim) {
+            Ok("0") => DirectoryMode::Legacy,
+            Ok("1") => DirectoryMode::Staged,
+            _ => DirectoryMode::Auto,
+        };
+        Self::with_mode(mode)
+    }
+
+    fn with_mode(mode: DirectoryMode) -> Option<Memory> {
         let host = host()?;
         let make = |dwords: u64, what: &str| {
             let (buffer, data) = host.shared_buffer(crate::hostmem::Pool::Bind, dwords * 4)?;
@@ -225,23 +244,26 @@ impl Memory {
         };
         tracing::debug!("title memory by address: a shader reads or writes through raw addresses");
         let dwords = u64::from(MEMORY_PAGES) * 2;
-        // The directory is in the card's memory where the host can map it
-        // there: every access of a shader that walks a structure reads it
-        // first, and the next node's address waits for the read. In the
-        // PC's memory each was a trip over the bus.
-        let directory = if staged::enabled() {
-            None
-        } else if let Some((buffer, data)) = host.card_mapped_buffer(crate::hostmem::Pool::Bind, dwords * 4) {
+        // Both device-local paths avoid a bus read for every link of a
+        // shader's address walk. Prefer the mapped VRAM path when available:
+        // it does not make graphics and compute wait for directory uploads.
+        let mapped = (mode != DirectoryMode::Staged)
+            .then(|| host.card_mapped_buffer(crate::hostmem::Pool::Bind, dwords * 4))
+            .flatten();
+        let directory = if let Some((buffer, data)) = mapped {
             crate::host::name(&buffer, || "title memory by address: directory, in the card's memory".into());
             // SAFETY: a fresh mapping of that many bytes.
             unsafe { std::ptr::write_bytes(data, 0, (dwords * 4) as usize) };
             // SAFETY: a live buffer.
             let gpu = unsafe { buffer.GetGPUVirtualAddress() };
-            tracing::debug!("title memory by address: the directory is in the card's memory");
+            tracing::info!("DelusionUMFIX: CPU-mapped VRAM address table enabled");
             Some((buffer, data.cast::<u32>(), gpu))
-        } else {
-            tracing::debug!("title memory by address: the host maps no buffer in the card's memory; the directory is in the PC's");
+        } else if mode == DirectoryMode::Legacy {
+            tracing::info!("DelusionUMFIX: legacy system-memory address table enabled");
             Some(make(dwords, "directory")?)
+        } else {
+            // The descriptor heap supplies the staged directory on first use.
+            None
         };
         #[cfg(feature = "diagnostics")]
         DIRECTORY_ON_CARD.store(
@@ -803,4 +825,26 @@ pub(crate) fn ready(
         list.keep(&m.faults.0);
     }
     Some(Ready { directory, faults: m.faults.2, base })
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires native D3D12; exercise with and without LARP_CPU_VISIBLE_VRAM=0"]
+fn directory_auto_uses_mapped_vram_only_when_available() {
+    use crate::hostmem::Pool;
+
+    let host = host().expect("D3D12 device");
+    let bytes = u64::from(MEMORY_PAGES) * 8;
+    let can_map = host.card_mapped_buffer(Pool::Bind, bytes).is_some();
+    if std::env::var_os("LARP_CPU_VISIBLE_VRAM").is_some_and(|value| value == "0") {
+        assert!(!can_map);
+    }
+    let auto = Memory::with_mode(DirectoryMode::Auto).expect("automatic directory");
+    assert_eq!(auto.directory.is_some(), can_map);
+    drop(auto);
+    let staged = Memory::with_mode(DirectoryMode::Staged).expect("forced staged directory");
+    assert!(staged.directory.is_none());
+    drop(staged);
+    let legacy = Memory::with_mode(DirectoryMode::Legacy).expect("legacy directory");
+    assert!(legacy.directory.is_some(), "the legacy path can use system memory");
 }

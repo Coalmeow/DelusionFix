@@ -1213,6 +1213,7 @@ pub(crate) fn created(p: Pending) -> Arc<Pending> {
 /// with fading draws but never use the mask. A first request for a new
 /// variant is handled by [`ready`], including its usual cache lookup.
 fn listed() {
+    let started = Instant::now();
     HOLD.store(true, Ordering::Relaxed);
     let spawned = std::thread::Builder::new().name("larp-pipelines-listed".into()).spawn(|| {
         let began = Instant::now();
@@ -1263,7 +1264,7 @@ fn listed() {
         tracing::warn!(error = %e, "pipelines: no thread to queue the listed ones");
         LISTED_QUEUED.store(true, Ordering::Relaxed);
     }
-    progress();
+    progress(started);
 }
 
 /// What the start makes before the title's world (`LARP_WARM`):
@@ -1439,11 +1440,11 @@ fn finished() {
 /// the picture while pipelines are being made, a bar and "made / of" for
 /// the batch since the queue was last empty (while the title is held, and
 /// later for a batch of [`SHOWN_FROM`] or more), and that ends the hold.
-fn progress() {
+fn progress(started: Instant) {
     /// A batch smaller than this after the hold is not shown: a handful
     /// made in play would flash the bar.
     const SHOWN_FROM: u64 = 10;
-    let spawned = std::thread::Builder::new().name("larp-pipelines-progress".into()).spawn(|| {
+    let spawned = std::thread::Builder::new().name("larp-pipelines-progress".into()).spawn(move || {
         // What was finished when the batch began, and since when the queue is empty.
         let mut batch_from = FINISHED.load(Ordering::Relaxed);
         let mut batch_made_from = super::blobs::MADE.load(Ordering::Relaxed);
@@ -1470,6 +1471,9 @@ fn progress() {
                         created_without_blob = super::blobs::MADE.load(Ordering::Relaxed),
                         "pipelines: every queued one is made, the title gets its input"
                     );
+                    if std::env::var_os("LARP_PIPELINE_TIMINGS").is_some_and(|v| v == "1") {
+                        report_warmup(started);
+                    }
                     if std::env::var_os("LARP_PRELOAD").is_some_and(|v| v != "0") {
                         preload_done(made);
                     }
@@ -1793,6 +1797,17 @@ fn spawn_worker() -> bool {
 /// make, and making them (of which the translations' and the host's are
 /// `TRANSLATION_NS` and the blobs' counts). Read by [`say_drained`].
 static WORKER_NS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+fn report_warmup(started: Instant) {
+    tracing::info!(
+        elapsed_ms = started.elapsed().as_millis() as u64,
+        worker_making_ms = WORKER_NS[1].load(Ordering::Relaxed) / 1_000_000,
+        translation_ms = super::TRANSLATION_NS[0].load(Ordering::Relaxed) / 1_000_000,
+        waiting_for_translation_ms = super::TRANSLATION_NS[1].load(Ordering::Relaxed) / 1_000_000,
+        "pipeline warmup: elapsed and summed worker milliseconds"
+    );
+    super::blobs::report_warmup();
+}
 
 /// The most pipelines waiting at once since the workers last ran out.
 static PEAK: AtomicU64 = AtomicU64::new(0);
@@ -2215,6 +2230,65 @@ fn preload_done(made: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires D3D12 and a scratch copy of a title pipeline catalog"]
+    fn compile_recorded_pipeline_sample() {
+        let dir = std::path::PathBuf::from(
+            std::env::var_os("LARP_PSO_SAMPLE_CACHE").expect("set LARP_PSO_SAMPLE_CACHE to a scratch pipelines directory"),
+        );
+        larp_core::logging::init();
+        crate::shader_cache::use_shader_cache(dir.with_file_name("shaders"));
+        crate::pipeline::use_pipeline_cache(dir);
+        crate::shader_replace::open().expect("shader replacements");
+        crate::host::host().expect("D3D12 device");
+
+        let catalog = crate::pipeline::created::list();
+        let bytes = crate::pipeline::created::container_bytes();
+        let mut stored = crate::pipeline::created::ListedShaders::new(&bytes);
+        let mut groups = [Vec::new(), Vec::new(), Vec::new()];
+        for record in &catalog {
+            let index = if record.shaders.iter().any(|(stage, _)| *stage == "compute") {
+                0
+            } else if record.shaders.iter().any(|(stage, _)| *stage == "mesh") {
+                2
+            } else {
+                1
+            };
+            groups[index].push(record);
+        }
+
+        let mut work = Vec::new();
+        for (group, limit) in groups.iter().zip([64, 256, 64]) {
+            let count = group.len().min(limit);
+            assert!(count != 0, "the catalog must include compute, graphics and mesh pipelines");
+            for index in 0..count {
+                let record = group[index * group.len() / count];
+                let shaders = record.shaders.iter().map(|(stage, hash)| {
+                    stored.resolve(stage, hash).expect("shader container named in the catalog")
+                }).collect();
+                work.push(shared(Pending::new(shaders, record.graphics())));
+            }
+        }
+
+        let started = Instant::now();
+        for pending in &work {
+            start(pending, QUEUED);
+        }
+        while WAITING.load(Ordering::Relaxed) != 0 {
+            assert!(started.elapsed() < Duration::from_secs(300), "pipeline workers did not finish");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        report_warmup(started);
+        let finished = FINISHED.load(Ordering::Relaxed);
+        assert_eq!(finished as usize, work.len());
+        let made = crate::pipeline::blobs::MADE.load(Ordering::Relaxed);
+        let loaded = crate::pipeline::blobs::LOADED.load(Ordering::Relaxed);
+        let reused = crate::pipeline::blobs::PASSED_OVER.load(Ordering::Relaxed);
+        assert!(made + loaded + reused != 0, "no pipelines made or found in the cache");
+        println!("sample: {finished} completed, {made} uncached, {loaded} loaded, {reused} skipped with a blob on disk");
+        crate::pipeline::save_pipeline_cache();
+    }
 
     #[test]
     fn parse_wait_budget_handles_opt_in_values() {

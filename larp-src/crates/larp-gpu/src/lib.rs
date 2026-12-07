@@ -55,6 +55,7 @@ pub mod dlssfg;
 mod drivercache;
 mod gbuffer;
 mod rrdecode;
+pub mod skodar;
 pub mod slfg;
 pub mod ffx;
 pub mod fsr;

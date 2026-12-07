@@ -510,6 +510,24 @@ static COUNTS: Counts = Counts {
     blob_bytes: [const { AtomicU64::new(0) }; 3],
 };
 
+/// Startup totals for an opt-in compile benchmark. These are sums of call
+/// durations across threads; the warmup's elapsed time is reported separately.
+pub(crate) fn report_warmup() {
+    tracing::info!(
+        cold_compute = %COUNTS.without[0].text(),
+        cold_graphics = %COUNTS.without[1].text(),
+        cold_mesh = %COUNTS.without[2].text(),
+        cached_compute = %COUNTS.with_blob[0].text(),
+        cached_graphics = %COUNTS.with_blob[1].text(),
+        cached_mesh = %COUNTS.with_blob[2].text(),
+        read_blobs = %COUNTS.read.text(),
+        extract_blobs = %COUNTS.get_blob.text(),
+        write_blobs = %COUNTS.write.text(),
+        queued_writes = COUNTS.queue.load(Relaxed),
+        "pipeline warmup: calls and summed milliseconds by stage"
+    );
+}
+
 /// Blobs the host refused at creation, by result code.
 static REFUSED: Mutex<BTreeMap<i32, u64>> = Mutex::new(BTreeMap::new());
 

@@ -375,6 +375,9 @@ fn slabs() -> Option<&'static Slabs> {
 }
 
 fn gpu_upload_supported() -> bool {
+    if !crate::hostcaps::cpu_visible_vram_enabled() {
+        return false;
+    }
     let Some(host) = crate::host::host() else { return false };
     let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS16::default();
     // SAFETY: a plain query into a struct of its size.
