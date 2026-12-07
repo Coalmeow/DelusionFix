@@ -612,6 +612,19 @@ impl Feed {
 mod tests {
     use super::*;
 
+    #[test]
+    fn wave_rules_and_idle_lds_tables_have_unique_hashes() {
+        for hashes in [
+            WHOLE.iter().map(|entry| entry.0).collect::<Vec<_>>(),
+            IDLE_LDS_READS.to_vec(),
+        ] {
+            let mut seen = std::collections::HashSet::new();
+            for hash in hashes {
+                assert!(seen.insert(hash), "duplicate lowering rule for {hash:016x}");
+            }
+        }
+    }
+
     /// Each [`NO_VIGNETTE`] entry turns one `s_cmp_eq_u32 s11, 0` into `s_cmp_eq_u32 0, 0`, a
     /// compare that always sets SCC, in a program no [`CODE`] entry touches.
     #[test]

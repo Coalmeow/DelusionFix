@@ -2004,6 +2004,8 @@ fn create() -> windows::core::Result<Host> {
         let device = host_device()?;
         // The card's maker and wave size, before any translation.
         crate::vendor::at_device(&device);
+        // Before Streamline, built-in passes, or title pipelines create static samplers.
+        crate::pipeline::samplers::prime(&device);
         crate::tdr::log();
         #[cfg(feature = "aftermath")]
         crate::aftermath::initialize(&device);

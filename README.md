@@ -157,6 +157,11 @@ The complete Rust source code for both `larp-src/` and `larp-gpu-fixer/` is incl
 
 ## Summary of Fixes Included
 
+### Local v1.5.2-cpu.2
+- **Windows NVIDIA shadow cache ([upstream #1858](https://github.com/larpcity/larp/pull/1858)):** Initializes the title's static samplers in a fixed order and gives their affected pipeline blobs new cache keys. Expect a one-time rebuild of those pipelines; subsequent launches can reuse the new blobs.
+- **Wave32 lighting and reflections ([upstream #1691](https://github.com/larpcity/larp/pull/1691)):** Ports the reflection, probe and shadow-mask shader rules and preserves the title's default TAA value with external upscalers.
+- **Profiling and shader translation:** Backports the branch-region and boolean construction improvements from [#1769](https://github.com/larpcity/larp/pull/1769), and adds upscaler and frame-generation copy labels under `LARP_CARD_TIMES=1` ([#1135](https://github.com/larpcity/larp/pull/1135)).
+
 ### New in v1.5.1
 - **Owned add-ons:** Restored the per-add-on check for Ultimate Edition and Vice City Pack. Saves are unchanged.
 - **Input:** Fixed the packaged bindings fallback and stale keyboard icons on reloaded screens. Direct mouse aim is now the default on the known game build, with a right-stick fallback.
