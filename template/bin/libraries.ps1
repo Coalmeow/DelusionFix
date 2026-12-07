@@ -1,8 +1,7 @@
-# DLSS's, Streamline's and FSR's libraries, which the package does not carry: NVIDIA's and AMD's own
-# files, fetched from their public repositories on GitHub into bin\dlss, bin\streamline and bin\fsr
-# when the user agrees.
+# Downloads the Agility SDK, SDL3 and optional upscalers from their publishers
+# when the user agrees. Each download is checked against a pinned SHA-256.
 #
-# configure.ps1 calls Get-UpscalerLibraries: a set whose files are all there is not asked about, one
+# configure.ps1 calls Install-Libraries: a set whose files are all there is not asked about, one
 # with a file missing is asked about, and yes downloads what is missing. Running configure.cmd again
 # asks again about a set that is not there. Without a set the game runs without it: without DLSS and
 # FSR on its own upscaler, without Streamline with no DLSS frame generation; launch.ps1 names the
@@ -10,11 +9,37 @@
 # says so.
 #
 # DLSS's and FSR's files are taken one by one at a fixed commit of their repository, each kept only
-# if its SHA-256 is the one here. Streamline's are published only inside its release archive: the
+# if its SHA-256 is the one here. The other sets are downloaded as archives: the
 # archive is downloaded, checked by its SHA-256, the files named here are taken out of it and the
 # archive is deleted.
 
-# The sets: for each its folder's name in bin\, what it is, and where its files come from.
+# The base runtime is fetched by configure.cmd if it isn't beside the locally built launcher.
+function Get-RuntimeLibrarySets {
+    @(
+        @{
+            name    = 'D3D12'
+            what    = 'Microsoft DirectX 12 Agility SDK 1.620.2'
+            from    = 'nuget.org (Microsoft.Direct3D.D3D12)'
+            size    = 'about 33 MB'
+            archive = 'https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/1.620.2/microsoft.direct3d.d3d12.1.620.2.nupkg'
+            sha256  = '70489669c2bbeaf318b62d72b0ac3e753d521387bfc848c9763791c4e920bfcc'
+            inside  = 'build/native/bin/x64/'
+            files   = [ordered]@{ 'D3D12Core.dll' = ''; 'd3d12SDKLayers.dll' = '' }
+        },
+        @{
+            name    = '.'
+            what    = 'SDL 3.4.0 (controller support)'
+            from    = 'github.com/libsdl-org/SDL'
+            size    = 'about 1 MB'
+            archive = 'https://github.com/libsdl-org/SDL/releases/download/release-3.4.0/SDL3-3.4.0-win32-x64.zip'
+            sha256  = 'fdb00563e2a17e7125681da0e8b06afcc7e0ef7ab73b7edcd8f2f7bd0ae73d3e'
+            inside  = ''
+            files   = [ordered]@{ 'SDL3.dll' = '' }
+        }
+    )
+}
+
+# The optional sets: for each its folder's name in bin\, what it is, and where its files come from.
 function Get-LibrarySets {
     @(
         @{
@@ -62,12 +87,28 @@ function Get-LibrarySets {
 # The files of a set that are not in its folder under $Bin.
 function Get-MissingFiles([string]$Bin, $Set) {
     $dir = Join-Path $Bin $Set.name
-    @($Set.files.Keys | Where-Object { -not (Test-Path -LiteralPath (Join-Path $dir $_)) })
+    @($Set.files.Keys | Where-Object { -not (Test-Path -LiteralPath (Join-Path $dir $_) -PathType Leaf) })
+}
+
+# Stream large archives through .NET so setup also works on Windows installs
+# where the PowerShell Get-FileHash module is unavailable.
+function Get-LibrarySha256([string]$Path) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        $stream = [IO.File]::OpenRead($Path)
+        try {
+            [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '')
+        } finally {
+            $stream.Dispose()
+        }
+    } finally {
+        $sha.Dispose()
+    }
 }
 
 # Asks about each set with a file missing and downloads what is missing of those agreed to.
-function Get-UpscalerLibraries([string]$Bin) {
-    foreach ($s in Get-LibrarySets) {
+function Install-Libraries([string]$Bin, [object[]]$Sets) {
+    foreach ($s in $Sets) {
         $dir = Join-Path $Bin $s.name
         $missing = @(Get-MissingFiles $Bin $s)
         Write-Host ''
@@ -88,32 +129,35 @@ function Get-UpscalerLibraries([string]$Bin) {
             $ProgressPreference = 'SilentlyContinue'
             New-Item -ItemType Directory -Force $dir | Out-Null
             if ($s.archive) {
-                $part = Join-Path $dir 'archive.part'
-                Write-Host '  the archive ...'
-                Invoke-WebRequest -Uri $s.archive -OutFile $part -UseBasicParsing
-                $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $part).Hash
-                if ($hash -ne $s.sha256) {
-                    Remove-Item -LiteralPath $part
-                    throw "the archive is not the file expected (its SHA-256 is $hash)"
-                }
-                Add-Type -AssemblyName System.IO.Compression.FileSystem
-                $zip = [IO.Compression.ZipFile]::OpenRead($part)
+                $part = Join-Path $dir ("archive-" + [guid]::NewGuid().ToString('N') + '.part')
+                $zip = $null
                 try {
+                    Write-Host '  the archive ...'
+                    Invoke-WebRequest -Uri $s.archive -OutFile $part -UseBasicParsing
+                    $hash = Get-LibrarySha256 $part
+                    if ($hash -ne $s.sha256) {
+                        throw "the archive is not the file expected (its SHA-256 is $hash)"
+                    }
+                    Add-Type -AssemblyName System.IO.Compression.FileSystem
+                    $zip = [IO.Compression.ZipFile]::OpenRead($part)
                     foreach ($f in $missing) {
-                        $entry = $zip.Entries | Where-Object { $_.FullName -eq "$($s.inside)$f" } | Select-Object -First 1
+                        $entry = $zip.GetEntry("$($s.inside)$f")
                         if (-not $entry) { throw "the archive has no $($s.inside)$f" }
-                        [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, (Join-Path $dir $f), $true)
+                        $destination = Join-Path $dir $f
+                        $extracted = "$part.dll"
+                        [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $extracted, $true)
+                        Move-Item -LiteralPath $extracted -Destination $destination -Force
                     }
                 } finally {
-                    $zip.Dispose()
+                    if ($zip) { $zip.Dispose() }
+                    Remove-Item -LiteralPath $part, "$part.dll" -ErrorAction SilentlyContinue
                 }
-                Remove-Item -LiteralPath $part
             } else {
                 foreach ($f in $missing) {
                     $part = Join-Path $dir "$f.part"
                     Write-Host "  $f ..."
                     Invoke-WebRequest -Uri "$($s.base)/$f" -OutFile $part -UseBasicParsing
-                    $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $part).Hash
+                    $hash = Get-LibrarySha256 $part
                     if ($hash -ne $s.files[$f]) {
                         Remove-Item -LiteralPath $part
                         throw "$f is not the file expected (its SHA-256 is $hash)"
@@ -123,7 +167,7 @@ function Get-UpscalerLibraries([string]$Bin) {
             }
             Write-Host "  in $dir"
         } catch {
-            Write-Warning "not downloaded: $($_.Exception.Message). The game runs without it; configure.cmd asks again."
+            Write-Warning "$($s.what) was not installed: $($_.Exception.Message). Retry configure.cmd."
         }
     }
 }

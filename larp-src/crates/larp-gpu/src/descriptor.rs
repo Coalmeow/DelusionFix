@@ -11,6 +11,7 @@ use crate::object::{self, DESCRIPTOR_HEAP, E_INVALIDARG, HRESULT, Iid, Object, T
 use crate::resource::{Memory, PAGEABLE_IIDS};
 
 pub(crate) mod host;
+mod framed;
 #[cfg(test)]
 mod read_tests;
 pub(crate) mod stage;
@@ -771,18 +772,33 @@ fn placed_words(shape: u32, address: u64) -> [u32; 2] {
     kind_words(PLACED, u64::from(shape) << PLACED_ADDRESS_BITS | address)
 }
 
+fn framed_name(i: u32, generation: u32) -> Option<u64> {
+    let packed = payload(i, generation);
+    (generation >> KIND_SHIFT == PLACED
+        && (packed >> PLACED_ADDRESS_BITS) as u32 == framed::SHAPE
+        && framed::mode() == framed::Mode::Live)
+        .then_some(packed & ((1 << PLACED_ADDRESS_BITS) - 1))
+}
+
 /// The view of placed memory [`placed_words`] named, or of a mip handle
 /// [`mip_words`] named.
 fn placed_of(i: u32, generation: u32) -> Option<View> {
+    if let Some(name) = framed_name(i, generation) {
+        return framed::view(name);
+    }
     let payload = payload(i, generation);
     let bits = payload & ((1 << PLACED_ADDRESS_BITS) - 1);
     let address = if generation >> KIND_SHIFT == MIP { crate::mips::from_record(bits) } else { bits };
-    let &(unordered, resource, rest) = shape_at((payload >> PLACED_ADDRESS_BITS) as usize)?;
+    let shape = shape_at((payload >> PLACED_ADDRESS_BITS) as usize)?;
+    Some(placed_view(shape, address))
+}
+
+fn placed_view(&(unordered, resource, rest): &Shape, address: u64) -> View {
     let mut desc = [0u32; 16];
     desc[..10].copy_from_slice(&rest[..10]);
     (desc[10], desc[11]) = (address as u32, (address >> 32) as u32);
     desc[12..].copy_from_slice(&rest[10..]);
-    Some(View::Placed(unordered, resource, desc))
+    View::Placed(unordered, resource, desc)
 }
 
 /// The record words that name the view of the mip handle `handle` with
@@ -818,7 +834,8 @@ impl Views {
             Ok(n) => return Some(n),
             Err(place) => place,
         };
-        if self.shapes >= SHAPES {
+        let limit = if framed::mode() == framed::Mode::Live { SHAPES - 1 } else { SHAPES };
+        if self.shapes >= limit {
             return None;
         }
         let at = self.shapes;
@@ -908,12 +925,25 @@ fn words_for(view: View) -> [u32; 2] {
             {
                 return mip_words(shape, address);
             }
-            if address >> PLACED_ADDRESS_BITS == 0
-                && let Some(shape) = shape_number(shape)
-            {
-                #[cfg(feature = "diagnostics")]
-                NAMED_WHOLE[1].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                return placed_words(shape, address);
+            if address >> PLACED_ADDRESS_BITS == 0 {
+                let mode = framed::mode();
+                if mode != framed::Mode::Off && stage::per_frame_buffer(&view) {
+                    let hash = shape_hash(&shape);
+                    if let Ok(number) = shape_indexed(&shape, hash) {
+                        return placed_words(number, address);
+                    }
+                    let frame = crate::frame::current();
+                    if !framed::recurring(hash, frame)
+                        && let Some(name) = framed::name(&placed_view(&shape, address), frame, mode)
+                    {
+                        return placed_words(framed::SHAPE, name);
+                    }
+                }
+                if let Some(shape) = shape_number(shape) {
+                    #[cfg(feature = "diagnostics")]
+                    NAMED_WHOLE[1].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    return placed_words(shape, address);
+                }
             }
         }
         _ => {}
@@ -1459,6 +1489,10 @@ pub(crate) fn view(handle: u64) -> Option<View> {
 /// The address in the record words `i` and `generation`, if they name a
 /// view of placed memory whole ([`placed_words`]).
 pub(crate) fn placed_address(i: u32, generation: u32) -> Option<u64> {
+    if let Some(name) = framed_name(i, generation) {
+        let View::Placed(_, _, desc) = framed::view(name)? else { return None };
+        return Some(u64::from(desc[10]) | u64::from(desc[11]) << 32);
+    }
     (generation >> KIND_SHIFT == PLACED).then(|| payload(i, generation) & ((1 << PLACED_ADDRESS_BITS) - 1))
 }
 

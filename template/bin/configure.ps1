@@ -5,8 +5,8 @@
 # 2. The output size and the add-ons owned. Enter keeps what options.ini has.
 #    All three are written into options.ini in the package's folder, on its `game_dir`,
 #    `resolution` and `licenses` lines (options.ps1).
-# 3. DLSS's, Streamline's and FSR's libraries: each set that is not in bin\ is asked about and
-#    downloaded on a yes (libraries.ps1).
+# 3. The Agility SDK, SDL3 and optional DLSS, Streamline and FSR libraries:
+#    each missing set is offered for download (libraries.ps1).
 # 4. NVIDIA's shader heap setting in the driver's profile for bin\larp.exe, as administrator after
 #    a yes where it is not there yet.
 #
@@ -18,6 +18,10 @@ $bin = $PSScriptRoot
 $here = Split-Path -Parent $bin
 . (Join-Path $bin 'options.ps1')
 . (Join-Path $bin 'libraries.ps1')
+$larp = Join-Path $bin 'larp.exe'
+if (-not (Test-Path -LiteralPath $larp -PathType Leaf)) {
+    throw "No larp.exe at $larp. Build DelusionFix first or extract the complete release ZIP."
+}
 
 # One of $Items (each a value and what it is) by its number; Enter keeps $Now.
 function Read-Choice([string]$Title, [object[]]$Items, [string]$Now) {
@@ -77,7 +81,8 @@ Write-Host ''
 Write-Host "options.ini: resolution = $resolution, licenses = $licenses"
 
 # 3. The libraries the package does not carry.
-Get-UpscalerLibraries $bin
+Install-Libraries $bin (Get-RuntimeLibrarySets)
+Install-Libraries $bin (Get-LibrarySets)
 
 # 4. NVIDIA's shader heap setting in the driver's profile for bin\larp.exe (`larp nvprofile`: exit
 #    code 0 set, 1 failed, 2 needs administrator rights, 3 not an NVIDIA driver). The driver's
@@ -85,7 +90,6 @@ Get-UpscalerLibraries $bin
 #    again as one, after a yes, with Windows' own prompt. Reading needs no rights: the first run
 #    says whether it is set.
 Write-Host ''
-$larp = Join-Path $bin 'larp.exe'
 $nvStatus = (& $larp nv-profile 2>&1) | Out-String
 Write-Host $nvStatus.Trim()
 if ($LASTEXITCODE -eq 2 -or $nvStatus -match 'not set|512 MiB') {

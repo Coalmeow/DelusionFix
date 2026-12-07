@@ -529,6 +529,14 @@ pub(crate) fn pipeline(
     pipeline_in(store(), name, kind, create, cached_blob)
 }
 
+/// Creates a compute pipeline without reading or writing a blob, with the usual timing and crash labels.
+pub(super) fn uncached_compute(
+    name: &str,
+    create: impl Fn(Option<&[u8]>) -> windows::core::Result<ID3D12PipelineState>,
+) -> windows::core::Result<ID3D12PipelineState> {
+    pipeline_in(None, name, "compute", create, cached_blob)
+}
+
 fn pipeline_in<T>(
     store: Option<&Store>,
     name: &str,

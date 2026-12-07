@@ -3,21 +3,21 @@
 Community bug-fix patches, 8 GB low-VRAM optimizations, and a standalone GPU launch fixer for **larp** (GPL-3.0-or-later).
 
 > [!IMPORTANT]
-> **No game files, executables, saves, or proprietary DLLs are included.** You must supply your own legal game files (`game_scarlett_master.exe`). Optional NVIDIA DLSS, Streamline, and AMD FSR libraries are downloaded directly from their official GitHub repositories by `configure.cmd`.
+> **Game files are not included.** Supply your own game folder containing `game_scarlett_master.exe`. `configure.cmd` offers to download missing Microsoft Agility SDK and SDL3 runtimes, plus optional NVIDIA DLSS/Streamline and AMD FSR, from their publishers.
 
 ---
 
 > [!TIP]
-> **Latest Release — [`v1.4.0`](https://github.com/DelusionalWizard/DelusionFix/releases/tag/v1.4.0):** Major long-session stability, anti-stutter, and frame-pacing update merging key fixes from `larp-1.2.0`, `POLSKAGUROM`, and `SomeRandomGame` on top of DelusionFix's 8 GB / 12 GB VRAM optimizations and `Warm::All` shader warmup. Eliminates the 5-second periodic `host::sweep` stall, caps the shadow snapshot pool at 64 MiB + AVX2 diffing, fixes placed-view black squares on shape reuse, stops DX12 descriptor/fence/staging/shadow retirement leaks, adds `COPY_SLABS`/`ONE_MAKER`/`HEAP_AHEAD`/`BUFFER_AHEAD`, `DynamicDepthBias` shadow PSO sharing, `LARP_VIEW_FINISH_GUARD`, automatic game TAA disable under DLSS/FSR, `DStorage` scratch reuse, and precise spin-yield frame pacing.
+> **Latest Release — [`v1.5.0`](https://github.com/DelusionalWizard/DelusionFix/releases/tag/v1.5.0):** Adds opt-in `LARP_VIEW_SHAPES` for long-session descriptor growth, fixes source-build runtime setup, updates tiled shadow rendering, and pre-sizes XMA audio buffers for the configured decode lead. The new graphics paths still need in-game validation on DelusionFix.
 
 ## Which Download Should I Use?
 
-Download prebuilt zips from **[Releases (`v1.4.0`)](https://github.com/DelusionalWizard/DelusionFix/releases/latest)** — **or** clone the repo and run `.\build.cmd` to build straight into `dist\` using [`template/`](template/) without downloading a release zip:
+Download prebuilt zips from **[Releases (`v1.5.0`)](https://github.com/DelusionalWizard/DelusionFix/releases/latest)** — **or** clone the repo and run `.\build.cmd` to build straight into `dist\` using [`template/`](template/) without downloading a release zip:
 
 | File | Best For | What It Includes |
 | :--- | :--- | :--- |
-| **`DelusionFix8GB.zip`** | **8 GB GPUs** (RTX 3060 Ti / 3070 / 4060, RX 6600 / 7600, etc.) | All `v1.4.0` long-session anti-stutter/warmup/frame-pacing/bug fixes **plus** tighter low-VRAM budgets, 256 MiB copy-slab card cap, and faster memory cleanup (auto-activates under `10 GiB` GPU budget). Bundles `LarpGpuFixer.exe`. |
-| **`DelusionFix.zip`** | **10 GB+ GPUs** | All `v1.4.0` up-front shader warmup, long-session memory & stutter fixes, 12 GB alias-pool sharing, audio, crash, shader/shadow/descriptor, DLSS-FG/DLSS-RR/CAS/post-FX, pipeline/AMD/driver, custom FPS, DualSense, and controller fixes. Bundles `LarpGpuFixer.exe`. |
+| **`DelusionFix8GB.zip`** | **8 GB GPUs** (RTX 3060 Ti / 3070 / 4060, RX 6600 / 7600, etc.) | Same runtime, with `1920x1080` preset in `options.ini`. Use `series-s.cmd`; the tighter memory limits activate below a `10 GiB` GPU budget. Bundles `LarpGpuFixer.exe`. |
+| **`DelusionFix.zip`** | **10 GB+ GPUs** | Full runtime with resolution left at the game's default, including 12 GB alias-pool sharing, shader warmup, upscaler support and controller fixes. Bundles `LarpGpuFixer.exe`. |
 | **`LarpGpuFixer.exe`** | Quick standalone GPU / launch repair | Same tool bundled inside both zips. Diagnoses `-1073740791` / `0x887A0004`, forces Windows High-Performance GPU (fixes Intel iGPU crashes on laptops), verifies `bin\` files, and applies NVIDIA shader heap settings. |
 
 ---
@@ -43,11 +43,12 @@ Double-click **`configure.cmd`** and follow the prompts:
 1. **Game Folder:** Enter or paste the full path to the folder containing `game_scarlett_master.exe`.
 2. **Resolution:** Choose the render resolution (or leave `default`). On 8 GB GPUs, `1920x1080` is strongly recommended.
 3. **Add-ons / Licenses:** Choose `none`, `all`, `ultimate`, or `vcp` (comma-separated).
-4. **Optional Upscalers / Frame Gen:** Confirm downloading from official GitHub repos if you want them:
+4. **Runtime downloads:** Accept the Microsoft Agility SDK and SDL3 offers if those files are missing. Setup verifies the downloaded archives before installing the DLLs.
+5. **Optional Upscalers / Frame Gen:** Confirm downloading from official GitHub repos if you want them:
    - **DLSS** (`bin\dlss`, ~59 MB) — Upscaling on NVIDIA RTX cards
    - **Streamline** (`bin\streamline`, downloads ~276 MB archive, keeps ~10 MB) — DLSS Frame Generation on RTX 40/50 cards
    - **FSR** (`bin\fsr`, ~84 MB) — Upscaling and Frame Generation on any GPU
-5. **NVIDIA Shader Heap Prompt:** On NVIDIA GPUs, `configure.cmd` prompts for administrator rights (UAC) once to run `bin\larp.exe nvprofile` and enable the larger shader heap (`0x001ABC0F` / `0x40000000`) in the NVIDIA driver profile.
+6. **NVIDIA Shader Heap Prompt:** On NVIDIA GPUs, `configure.cmd` prompts for administrator rights (UAC) once to run `bin\larp.exe nvprofile` and enable the larger shader heap (`0x001ABC0F` / `0x40000000`) in the NVIDIA driver profile.
 
 You can re-run `configure.cmd` anytime to change resolution/licenses or download any upscaler you skipped. Use `configure.cmd -GameDir D:\Path\To\Game` to switch game folders.
 
@@ -99,6 +100,7 @@ warm = all             ; all (precompile at menu up front), used (fast first boo
 ### Optional Environment Variables (Advanced)
 - `LARP_PIPELINE_WORKERS` *(or `LARP_PRELOAD_THREADS`)* — Set `1`–`32` (or `low` / `medium` / `high` / `max`) before launching to override shader/PSO compiler worker threads (defaults to capped `2`–`6` on AMD GPUs).
 - `LARP_PIPELINE_WAIT_MS` — Per-frame wait budget in milliseconds for graphics pipeline compilation (e.g., `8`) to reduce mid-drive hitches (`LARP_PIPELINE_DROP_GRACE_MS` defaults to `2500` ms).
+- `LARP_VIEW_SHAPES` — `report` logs transient descriptor demand and permanent shape counts; `1` uses reusable descriptor slots for transient placed buffer views. Off by default. Compare a long drive with the same save and settings; `expired` should stay zero.
 - `LARP_DENORMALS` — Set `keep` to disable automatic MXCSR FTZ/DAZ denormal flushing on title/XMA threads (flushed by default to prevent 20–30 min CPU climbs & audio crackling).
 - `LARP_SCOPED_COPY_BARRIER` — Set `1` to opt into scoped global barriers on buffer-only copies without draining `RENDER_TARGET` / `DEPTH_STENCIL` work (`0` by default).
 - `LARP_LOW_VRAM` — Set `1` to force low-VRAM mode on larger GPUs or `0` to disable automatic `< 10 GiB` detection.
@@ -119,6 +121,11 @@ warm = all             ; all (precompile at menu up front), used (fast first boo
 - Set `resolution = 1920x1080` (or `1664x936`) in `options.ini`.
 - Lower `stream_budget` in `options.ini` (for example `2500` or `2000`).
 - Enable **DLSS** or **FSR** in the `F10` menu and keep Frame Generation off if VRAM is near 100% in `F9`.
+
+### Blocky / Square Shadows (Sun or Interiors)
+- **Sun shadows:** Set `rt_directional_shadows = high` in `F10` or `data\<hash>\settings.ini`, then restart the game. Another workaround is `rt_directional_shadows = low`, `directional_screen_space_shadow_quality = 0`, and `shadow_soft_shadows = low`.
+- **Lamps and headlights:** If square shadows remain with local-light shadows above **Low**, try `rt_local_shadows = low`.
+- **Blocks that return after restarting:** For the Windows NVIDIA cache workaround, see [Visual, Audio & Input Quirks](larp-src/docs/troubleshooting-and-crashes.md#4-visual-audio--input-quirks).
 
 ### Updating to a New Version
 1. Extract the new release zip into a **new** folder.
@@ -142,7 +149,13 @@ The complete Rust source code for both `larp-src/` and `larp-gpu-fixer/` is incl
 
 ---
 
-## Summary of Fixes Included (v1.4.0)
+## Summary of Fixes Included
+
+### New in v1.5.0
+- **Long sessions:** Adapted CNF extras' `VIEW_SHAPES` design to keep eligible per-frame buffer views out of the permanent shape table. Diagnostic counters show recycled names, ordinary-table fallbacks and expired records. Retired GPU buffers are released at normal priority, and kept mip textures have local cache ceilings.
+- **Setup:** `configure.cmd` detects missing Agility SDK and SDL3 DLLs in source builds and offers to install version-pinned downloads ([#19](https://github.com/DelusionalWizard/DelusionFix/issues/19)).
+- **Shadows:** Corrected integer tile-list bindings in the sun cascade and ported lane-pair translation for the local-light checkerboard shader. The opt-in Windows NVIDIA cache workaround targets shadows that return on a second launch.
+- **Audio and display:** Pre-sized XMA voice buffers for their decode lead ([#17](https://github.com/DelusionalWizard/DelusionFix/pull/17)) and recreated the swap chain if the title destroys its window.
 
 ### New in v1.4.0 (Long-Session Stutter, Memory Decay, & Anti-Hitch Overhaul)
 - **Eliminated 5-Second Periodic Stalls & Unbounded RAM Growth ([host.rs](larp-src/crates/larp-gpu/src/host.rs), [shadow.rs](larp-src/crates/larp-gpu/src/shadow.rs), [staging.rs](larp-src/crates/larp-gpu/src/staging.rs), [heapfeed.rs](larp-src/crates/larp-gpu/src/heapfeed.rs)):** Removed blocking `settle(WHY_SYNC)` GPU drains from `host::sweep` (`settle_for_suspend` kept for app suspend/resume), bounded `shadow.rs` `SNAPSHOT_POOL_KEPT` at `64 MiB` with out-of-lock freeing, added runtime-detected AVX2 diffing (`changed_runs_avx2`), added idle staging upload trimming (`Staging::trim`, `IDLE_MS = 5_000`), contiguous `Staging::try_extend` coalescing + `overlaps_own` `partition_point` fast path (`heapfeed.rs`), identical copy-span deduplication, `merge_release_ranges` coalescing, and `LARP_HOST_RAM_FLOOR_MB` (`2048 MiB`) pressure trimming.

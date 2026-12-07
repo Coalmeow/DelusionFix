@@ -2,6 +2,10 @@
 // an entry means); not part of the translator's identity (`crate::sources`): each
 // program's cache key takes what applies to it (`crate::emit::rules_for`).
 &[
+    // CS_ShadowRenderTiledMiscCB: local-light checkerboard tiles use whole console-wave votes
+    // for depth sampling and tile flags. On 32-lane hosts keep both halves in lane pairs;
+    // the stripped translation produced 16x16 blocks (larpcity/larp#391, a813d7904).
+    (0x804b342cb4b9d1e9, Rule::LanePairs),
     // CS_GenerateShadowMasks_HairOnly (8 x 8 threads: one 8 x 8-pixel tile per console wave).
     // The wave is the tile, and its 64 lanes are also 64 workers on a list:
     // - 0x7128-0x7364: six reductions over all 64 lanes (`s_or_saveexec_b64 s16, -1`, DPP

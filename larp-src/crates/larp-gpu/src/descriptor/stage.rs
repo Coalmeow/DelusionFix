@@ -1363,6 +1363,9 @@ pub(crate) fn take(r: &Record, live: &Live) -> Got {
             if let Some(c) = carried(r)
                 && let Some(taken) = take_carried(&c)
             {
+                if let Some(name) = super::framed_name(r.i, r.generation) {
+                    super::framed::touch(name);
+                }
                 return Got::Staged(taken);
             }
             take_entry(r, true)
@@ -1383,7 +1386,12 @@ pub(crate) fn find(r: &Record, live: &Live) -> Option<Taken> {
             Some(Taken { shows: Shows::Kept(kept), found: Found::Table, made: false })
         }
         PLACED => match carried(r).and_then(|c| take_carried(&c)) {
-            Some(taken) => Some(taken),
+            Some(taken) => {
+                if let Some(name) = super::framed_name(r.i, r.generation) {
+                    super::framed::touch(name);
+                }
+                Some(taken)
+            }
             None => match take_entry(r, false) {
                 Got::Staged(taken) => Some(taken),
                 _ => None,
@@ -2121,11 +2129,28 @@ fn range(view: &View) -> Option<(u64, u64)> {
     }
 }
 
+/// A transient placed buffer belongs to the same graphics-heap ranges as the
+/// carried views. Textures, streamed pieces and mip handles keep ordinary names.
+pub(super) fn per_frame_buffer(view: &View) -> bool {
+    if !matches!(view, View::Placed(_, resource, _) if resource[0] == BUFFER) {
+        return false;
+    }
+    let Some((start, end)) = range(view) else { return false };
+    if crate::pieces::holds(start, 1) {
+        return false;
+    }
+    with_mine(|m| {
+        m.begin();
+        within(&m.heap, start, end)
+    })
+}
+
 /// Every [`SWEEP_FRAMES`] frames: lets go of the kept views no list used
 /// for [`IDLE_FRAMES`] frames and of those that answer no more, and ends
 /// the sets of threads that make views no more. Called before a submission
 /// starts, by the thread that submits.
 pub(crate) fn sweep() {
+    super::framed::report();
     static SWEPT: AtomicU64 = AtomicU64::new(0);
     let frame = crate::frame::current();
     let last = SWEPT.load(Relaxed);

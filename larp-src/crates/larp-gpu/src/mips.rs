@@ -1734,6 +1734,12 @@ impl Store {
         };
         let finished = crate::host::finished();
         self.going.retain(|&(started, at, _)| finished < started || frame < at + GOING_FRAMES);
+        let max_kept = kept_limit();
+        while self.kept_bytes > max_kept {
+            if self.drop_oldest(frame).is_none() {
+                break;
+            }
+        }
         let going: u64 = self.going.iter().map(|g| g.2).sum();
         let asked = (f.used + f.reserve()).saturating_sub(f.target());
         if asked == 0 {
@@ -1764,6 +1770,26 @@ impl Store {
         self.evicted.push(s);
         Some(bytes)
     }
+}
+
+/// Default maximum kept mip-texture cache bytes by VRAM tier (configurable via `LARP_KEPT_MAX_MB`).
+fn kept_limit_for_vram(low_vram: bool) -> u64 {
+    if low_vram { 512 << 20 } else { 1024 << 20 }
+}
+
+/// Hard ceiling on `Store::kept_bytes` so unreferenced streamed mip textures do not hoard gigabytes
+/// while total process VRAM stays just below `cardmem::Figures::target()`.
+fn kept_limit() -> u64 {
+    static LIMIT: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *LIMIT.get_or_init(|| {
+        if let Some(mb) = std::env::var("LARP_KEPT_MAX_MB")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+        {
+            return mb.saturating_mul(1 << 20);
+        }
+        kept_limit_for_vram(crate::cardmem::low_vram())
+    })
 }
 
 /// The bytes of the kept textures (`crate::hostmem`'s line), under the
@@ -2776,5 +2802,16 @@ pub(crate) fn line(frames: f64) {
         let all: Vec<String> =
             wrong.iter().zip(PREMISE_NAMES).filter(|(n, _)| **n > 0).map(|(n, name)| format!("{name} {n}")).collect();
         tracing::warn!("mip handles: premises found wrong since the start (each said once): {}", all.join("; "));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kept_cap_scales_with_vram_tier() {
+        assert_eq!(kept_limit_for_vram(true), 512 << 20);
+        assert_eq!(kept_limit_for_vram(false), 1024 << 20);
     }
 }

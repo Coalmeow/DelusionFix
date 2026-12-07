@@ -655,6 +655,35 @@ fn refusals(value: &str) -> Vec<(String, bool)> {
         .collect()
 }
 
+/// Workaround for shadow tiles appearing on relaunch after NVIDIA accepts cached
+/// compute PSOs with static samplers (larpcity/larp#1554).
+fn compute_pipeline(
+    device: &ID3D12Device,
+    desc: &D3D12_COMPUTE_PIPELINE_STATE_DESC,
+    name: &str,
+    has_static_samplers: bool,
+) -> windows::core::Result<ID3D12PipelineState> {
+    static BYPASS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let bypass = has_static_samplers && *BYPASS.get_or_init(|| {
+        let enabled = std::env::var("LARP_SKIP_STATIC_SAMPLER_PSO_BLOBS").is_ok_and(|v| v.trim() == "1")
+            && !crate::host::on_wine()
+            && crate::vendor::vendor() == crate::vendor::NVIDIA;
+        if enabled {
+            tracing::info!("pipeline blobs: bypassing compute PSOs with static samplers (LARP_SKIP_STATIC_SAMPLER_PSO_BLOBS)");
+        }
+        enabled
+    });
+    // SAFETY: the description points at live data; the blob, if any, outlives the call.
+    let create = |cached: Option<&[u8]>| unsafe {
+        device.CreateComputePipelineState(&*with_cached(desc, cached, |d, c| d.CachedPSO = c))
+    };
+    if bypass {
+        super::blobs::uncached_compute(name, create)
+    } else {
+        super::blobs::pipeline(name, "compute", create)
+    }
+}
+
 /// After the host refused the pipeline of compute program `cs` (`first`): the pipeline
 /// made once more, under the same root signature, from the program's conservative
 /// translation (`larp_shader::emit::translate_conservative`: no wave-size pin where every
@@ -702,10 +731,7 @@ fn retry_conservative(
     let blob = super::blobs::name("compute", root_blob, &[&again.dxil], "conservative");
     let made = match refusal_asked(&cs.hash) {
         Some(true) => Err(windows::core::Error::from(windows::Win32::Foundation::E_INVALIDARG)),
-        // SAFETY: the description points at live data; the cached blob outlives the call.
-        _ => super::blobs::pipeline(&blob, "compute", |cached| unsafe {
-            host.device.CreateComputePipelineState(&*with_cached(&desc, cached, |d, c| d.CachedPSO = c))
-        }),
+        _ => compute_pipeline(&host.device, &desc, &blob, !again.static_samplers.is_empty()),
     };
     match made {
         Ok(pso) => {
@@ -972,15 +998,7 @@ impl HostPipeline {
             // Before the host compiles it: a crash in the driver's compiler
             // leaves this line without the "made" line after it.
             tracing::trace!(?shaders, "host pipeline: creating");
-            let made = super::blobs::pipeline(
-                &name,
-                "compute",
-                // SAFETY: the description points at live data; the cached
-                // blob outlives the call.
-                |cached| unsafe {
-                    host.device.CreateComputePipelineState(&*with_cached(&desc, cached, |d, c| d.CachedPSO = c))
-                },
-            );
+            let made = compute_pipeline(&host.device, &desc, &name, !samplers.is_empty());
             // `LARP_REFUSE_PIPELINES`: the refusal of a driver that will not take it, for tests.
             let made = match refusal_asked(&shaders[0].hash) {
                 Some(_) => Err(windows::core::Error::from(windows::Win32::Foundation::E_INVALIDARG)),
