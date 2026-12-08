@@ -8,7 +8,7 @@ Community bug-fix patches, 8 GB low-VRAM optimizations, and a standalone GPU lau
 ---
 
 > [!TIP]
-> **Latest release — [`v1.7.1`](https://github.com/DelusionalWizard/DelusionFix/releases/tag/v1.7.1):** Hotfix for AMD cards whose game stopped responding right after the loading screen. Includes everything from v1.7.0: the weather fix, crash and 8 GB memory fixes, lower CPU overhead and automatic Skodar frame generation on RTX 40/50. See [what changed](#new-in-v171) and [how to upgrade](#upgrading-to-v171).
+> **Latest release — [`v1.7.2`](https://github.com/DelusionalWizard/DelusionFix/releases/tag/v1.7.2):** Hotfix for 8 GB cards: the memory watch no longer trims textures or shows "Memory running low" while the card is simply full, which also lowered frame rates. Includes v1.7.1's AMD fix and everything from v1.7.0. See [what changed](#new-in-v172) and [how to upgrade](#upgrading-to-v172).
 
 ## Which Download Should I Use?
 
@@ -161,6 +161,10 @@ Add `--used-only` to keep recorded compute pipelines and graphics pipelines prev
 
 For Skodar, use the Streamline 2.14.16 files from `configure.cmd` rather than copying an older Streamline folder. To keep the recorded catalog but rebuild its compiled cache, move `cache\shaders` and `cache\pipelines\blobs-*` aside while the game is closed. Keep `data\` and the rest of `cache\pipelines`.
 
+### Upgrading to v1.7.2
+
+Extract `v1.7.2` into a new folder and copy `data\`, `options.ini`, your bindings and `cache\` across. Your shader cache carries over from v1.7.1. Coming from v1.7.0 or earlier, every shader rebuilds once (see v1.7.1 below). If you set `LARP_MEM_WATCH=0` to get rid of the warning, you can remove it now.
+
 ### Upgrading to v1.7.1
 
 Extract `v1.7.1` into a new folder and copy `data\`, `options.ini` and any custom controls or bindings into it, as for v1.7.0. This hotfix changes the shader translator, so every shader rebuilds once on the first run: expect a longer first load. You can leave the old `cache\shaders` behind.
@@ -195,6 +199,10 @@ The complete Rust source code for both `larp-src/` and `larp-gpu-fixer/` is incl
 ---
 
 ## Summary of Fixes Included
+
+### New in v1.7.2
+
+- **Memory watch on 8 GB cards:** The memory watch added in v1.7.0 trimmed textures once the card passed 90% of its budget, and kept the budget held until the use fell under 85%. An 8 GB card sits at 90-98% by design, so it stayed trimmed: textures were dropped and re-streamed, frame rates fell, and "Memory running low - save and restart soon" showed every 10 minutes on a card that was fine. It now trims only once the use passes the budget itself, and the notice needs the use over the budget, or Windows' commit over 92%, for 3 minutes in a row. `LARP_MEM_TRIM_PCT=90` restores the old trim point.
 
 ### New in v1.7.1
 
