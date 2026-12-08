@@ -184,6 +184,10 @@ The complete Rust source code for both `larp-src/` and `larp-gpu-fixer/` is incl
 
 ## Summary of Fixes Included
 
+### Next release (in testing)
+
+- **Weather no longer gets stuck:** Dynamic weather keeps progressing after missions instead of staying locked on one preset. Seven fixes from sov87's [larp-weather-fix](https://github.com/sov87/larp-weather-fix) cover forced-weather locks that never released, seasonal lookups, hold timers, a day-0 schedule bug and the no-op `_RESET_WEATHER_OVERRIDES`. A free-roam watchdog releases leftover locks, staying hands-off during missions, atmosphere presets and the pause menu. Saves whose season fell behind their story progress are moved forward, never back. On by default on the retail build; `LARP_WEATHER_FIX=0` turns it off.
+
 ### New in v1.6.0
 
 - **VRAM and streaming:** DelusionUMFIX puts the 16 MiB GPU address table in CPU-mapped VRAM where the PC supports it, with system RAM as the fallback and a staged VRAM table as an opt-in. The runtime also caps retained mip textures based on the GPU budget, releases spare texture heaps under pressure, and discards queued uploads for freed geometry. The NVIDIA driver shader-cache trim now also handles late mappings and system-RAM pressure.
