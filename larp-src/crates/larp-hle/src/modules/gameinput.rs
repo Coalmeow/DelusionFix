@@ -40,6 +40,18 @@ pub fn playstation_pad_present() -> bool {
     playstation::present()
 }
 
+/// Stops every pad's motors as the game ends: XInput pads at once, and
+/// PlayStation pads through their readers, given a moment to send it. A pad
+/// left rumbling runs on until it is switched off.
+#[cfg(windows)]
+pub(crate) fn stop_all_rumble() {
+    host::stop_rumble();
+    if playstation::stop_rumble() {
+        // The readers send the stop with their next report, within a few ms.
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    }
+}
+
 /// Whether an XInput pad (an Xbox pad, or one a remapper shows as one) is in
 /// any of the four slots right now. Asked once at start for the prompt style:
 /// an empty slot can take up to ~67 ms to answer.
@@ -1557,6 +1569,15 @@ mod host {
     static CONNECTED: [std::sync::atomic::AtomicBool; PADS] = [const { std::sync::atomic::AtomicBool::new(false) }; PADS];
     /// A trigger pressed past this counts as down in the edge lines.
     const TRIGGER_DOWN: u8 = 128;
+
+    /// Stops the motors of the XInput pads last seen connected.
+    pub(super) fn stop_rumble() {
+        let still = XINPUT_VIBRATION { wLeftMotorSpeed: 0, wRightMotorSpeed: 0 };
+        for slot in (0..PADS).filter(|&s| CONNECTED[s].load(std::sync::atomic::Ordering::Relaxed)) {
+            // SAFETY: a valid vibration; a slot whose pad went away just fails.
+            unsafe { XInputSetState(slot as u32, &still) };
+        }
+    }
 
     /// Asks XInput about every slot that had no pad when last asked.
     fn empty_slots() {

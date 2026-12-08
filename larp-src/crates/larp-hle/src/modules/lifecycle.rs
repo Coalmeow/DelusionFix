@@ -438,6 +438,9 @@ pub fn wait_for_previous() {
 }
 
 fn end() {
+    // Pads left rumbling would run on after the process is gone.
+    #[cfg(windows)]
+    super::gameinput::stop_all_rumble();
     // Compiled host pipelines kept for the next run.
     larp_gpu::pipeline::save_pipeline_cache();
     // SAFETY: ends this process, as the console ends a suspended title.
