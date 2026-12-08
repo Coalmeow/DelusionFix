@@ -8,10 +8,7 @@ Community bug-fix patches, 8 GB low-VRAM optimizations, and a standalone GPU lau
 ---
 
 > [!TIP]
-> **Latest release — [`v1.6.0`](https://github.com/DelusionalWizard/DelusionFix/releases/tag/v1.6.0):** Includes the DelusionUMFIX VRAM address table, optional Skodar DLSS Frame Generation, and CNF fixes for texture streaming, rendering, audio, and input. See [what changed](#new-in-v160) and [how to upgrade](#upgrading-to-v160).
-
-> [!NOTE]
-> **Next release, in testing on `main`:** Weather no longer stays stuck after missions, crash and 8 GB memory fixes, lower CPU overhead, automatic Skodar frame generation on RTX 40/50, and opt-in shader accuracy fixes. These changes aren't packaged as a release yet: [build from source](#trying-the-next-release-before-its-packaged) to try them, and see [what changed](#next-release-in-testing).
+> **Latest release — [`v1.7.0`](https://github.com/DelusionalWizard/DelusionFix/releases/tag/v1.7.0):** Weather no longer stays stuck after missions. Also adds crash and 8 GB memory fixes, lower CPU overhead, automatic Skodar frame generation on RTX 40/50, and opt-in shader accuracy fixes. See [what changed](#new-in-v170) and [how to upgrade](#upgrading-to-v170).
 
 > [!NOTE]
 > The new runtime passed automated tests and native D3D12 checks. In-game performance, long-session VRAM use, and the [camera-pan stutter report #23](https://github.com/DelusionalWizard/DelusionFix/issues/23) still need matched gameplay tests.
@@ -167,21 +164,16 @@ Add `--used-only` to keep recorded compute pipelines and graphics pipelines prev
 
 For Skodar, use the Streamline 2.14.16 files from `configure.cmd` rather than copying an older Streamline folder. To keep the recorded catalog but rebuild its compiled cache, move `cache\shaders` and `cache\pipelines\blobs-*` aside while the game is closed. Keep `data\` and the rest of `cache\pipelines`.
 
-### Trying the next release before it's packaged
+### Upgrading to v1.7.0
 
-The fixes under [Next release (in testing)](#next-release-in-testing) are on `main` but aren't in a release zip yet. To test them:
+Extract `v1.7.0` into a new folder so you can go back to your old install. Copy `data\`, `options.ini` and any custom controls or bindings into it, then run `configure.cmd` once. Copying your shader cache over is fine; expect some shaders to rebuild on the first run.
 
-1. Install the build tools listed under [Building from Source](#building-from-source).
-2. Clone or download this repository and run `.\build.cmd` from its folder. The build goes into `dist\`.
-3. Copy `data\`, `options.ini` and any custom controls or bindings from your current install into `dist\`. Keep your old install so you can compare or go back.
-4. Run `dist\configure.cmd` once, then launch with `dist\series-s.cmd` or `dist\series-x.cmd`.
-
-What changes when you upgrade:
+What changes:
 - **Weather:** The weather fix is on by default. Set `LARP_WEATHER_FIX=0` to turn it off.
 - **RTX 40/50 cards:** With the frame generator left on **Automatic**, frame generation on and Streamline installed, Skodar is now used from the start. Set `LARP_SKODAR_AUTO=0` to keep the old choice.
-- **Shaders:** Your shader cache stays valid. The new shader switches (`LARP_W32_DST_READS`, `LARP_ISA_EXACT`) are off. Turning either on rebuilds only the shaders it changes.
+- **Shaders:** The new shader switches (`LARP_W32_DST_READS`, `LARP_ISA_EXACT`) are off. Turning either on rebuilds only the shaders it changes.
 
-When you report a result, include `logs\play.log` and list the `LARP_*` switches you set.
+This release passed the automated tests but hasn't been tested in-game yet. If something breaks, go back to your v1.6.0 folder and report it with `logs\play.log` and the `LARP_*` switches you set.
 
 ### Reporting Issues
 Include **`logs\play.log`** (rename to **`play.txt`** or zip it—or run `bin\larp.exe zip-logs` to create a username-stripped archive) and the output of **`LarpGpuFixer.exe`** when reporting crashes.
@@ -203,9 +195,9 @@ The complete Rust source code for both `larp-src/` and `larp-gpu-fixer/` is incl
 
 ## Summary of Fixes Included
 
-### Next release (in testing)
+### New in v1.7.0
 
-Built and passing the automated tests; in-game testing is under way. Switches marked *opt-in* are off until testers confirm them. Each one is described in the [environment-variable reference](larp-src/docs/environment-variables.md).
+Passed the automated tests; not yet tested in-game. Switches marked *opt-in* are off until testers confirm them. Each one is described in the [environment-variable reference](larp-src/docs/environment-variables.md).
 
 - **Weather no longer gets stuck:** Dynamic weather keeps progressing after missions instead of staying locked on one preset. Seven fixes from sov87's [larp-weather-fix](https://github.com/sov87/larp-weather-fix) cover forced-weather locks that never released, seasonal lookups, hold timers, a day-0 schedule bug and the no-op `_RESET_WEATHER_OVERRIDES`. A free-roam watchdog releases leftover locks, staying hands-off during missions, atmosphere presets and the pause menu. Saves whose season fell behind their story progress are moved forward, never back. On by default on the retail build; `LARP_WEATHER_FIX=0` turns it off.
 
@@ -350,7 +342,7 @@ cargo build --release
 
 ## Credits & License
 
-- **Next release:** larp-dilih 1.2.3 and 1.2.4 (ParkerMcI, RicerBoy), Thanos-Larp 5.5.1, GIMZZY 4.0.4, [larp-weather-fix](https://github.com/sov87/larp-weather-fix) by sov87, and the larpcity/larp authors named above (AntoanBG3, egemego, amazedturnip, dot-mike, Lakanya, skid, Doffi4, scratchyone).
+- **v1.7.0:** larp-dilih 1.2.3 and 1.2.4 (ParkerMcI, RicerBoy), Thanos-Larp 5.5.1, GIMZZY 4.0.4, [larp-weather-fix](https://github.com/sov87/larp-weather-fix) by sov87, and the larpcity/larp authors named above (AntoanBG3, egemego, amazedturnip, dot-mike, Lakanya, skid, Doffi4, scratchyone).
 - **CNF larp, larp-dilih, Skodar, and community contributors** — see the [v1.6.0 integration credits](larp-src/docs/cnf-integration.md#credits).
 - **[gamingwithhomie/larp](https://github.com/gamingwithhomie/larp)** Community Enhanced Fork (merged as the `v1.1.0` base, GPL-3.0-or-later)
 - **[VIctory](https://github.com/Marvisak/VIctory)** by Marvisak and contributors (GPL-3.0-or-later)
