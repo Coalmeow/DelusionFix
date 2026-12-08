@@ -1035,6 +1035,16 @@ pub(super) fn w32_dst_reads() -> bool {
     *ON.get_or_init(|| std::env::var("LARP_W32_DST_READS").is_ok_and(|v| v.trim() == "1"))
 }
 
+/// `LARP_ISA_EXACT=1` (larpcity/larp #2095 by egemego, via larp-dilih; off unless `1`):
+/// `abs`/`neg` on `v_mov_b32` and `v_cndmask_b32` are sign-bit moves on the bits (a host
+/// `fabs`/`fneg` may flush a denormal or quiet a signalling NaN), and `v_cvt_rpi_i32_f32`
+/// floors the exact `x + 0.5` (an f32 add first rounds 0.49999997 up to 1.0 and moves odd
+/// integers in [2^23, 2^24) by one). Part of the shader cache's key ([`crate::SWITCHES`]).
+pub(super) fn isa_exact() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LARP_ISA_EXACT").is_ok_and(|v| v.trim() == "1"))
+}
+
 /// [`lane_uniform`], `exact` with [`w32_dst_reads`].
 fn lane_uniform_with(p: &Program, st: &Structured, all: &[bool], exact: bool) -> HashSet<Value> {
     let is_mask = |v: Value| st.masks.contains_key(&v) || st.highs.contains_key(&v);
@@ -4767,6 +4777,36 @@ impl<'a> Lower<'a> {
         let sel = *s.src_sel.get(k)?;
         let sext = s.sext >> k & 1 != 0;
         (sel < 6).then_some((sel, sext))
+    }
+
+    /// Source `k` as bits, with its SDWA selection and its `abs`/`neg` as sign-bit
+    /// moves, which keep denormals and NaN payloads ([`isa_exact`]).
+    fn src_bits(&mut self, inst: &Inst, k: usize) -> Result<V, Why> {
+        let Fields::Valu(v) = &inst.fields else {
+            unreachable!()
+        };
+        let (abs, neg) = (v.abs >> k & 1 != 0, v.neg >> k & 1 != 0);
+        let op = *v.src.get(k).ok_or("a missing operand")?;
+        let mut x = match self.src0 {
+            Some(x) if k == 0 => x,
+            _ => {
+                let x = self.operand(inst, &op)?;
+                match Self::sdwa_src(inst, k) {
+                    Some((sel, sext)) => self.select_bits(x, sel, sext),
+                    None => x,
+                }
+            }
+        };
+        let c = self.cur;
+        if abs {
+            let m = self.s.m.i32(0x7FFF_FFFF);
+            x = self.s.m.bin(c, Bin::And, x, m);
+        }
+        if neg {
+            let m = self.s.m.i32(0x8000_0000);
+            x = self.s.m.bin(c, Bin::Xor, x, m);
+        }
+        Ok(x)
     }
 
     /// Bits `sel` (0-3 a byte, 4-5 a word) of `x`, extended.
@@ -10373,6 +10413,14 @@ impl<'a> Lower<'a> {
                     .op(c, "unaryBits.i32", Attr::ReadNone, self.s.t.i32, op, &[a]);
                 int(self, r)
             }
+            "v_mov_b32" if isa_exact() => {
+                let a = self.src_bits(inst, 0)?;
+                if v.clamp || v.omod != 0 {
+                    let a = self.as_float(a);
+                    return float(self, a);
+                }
+                int(self, a)
+            }
             "v_mov_b32" => {
                 if v.abs != 0 || v.neg != 0 || v.clamp || v.omod != 0 {
                     let a = f(self, 0)?;
@@ -10634,12 +10682,24 @@ impl<'a> Lower<'a> {
             }
             "v_cvt_i32_f32" | "v_cvt_u32_f32" | "v_cvt_flr_i32_f32" | "v_cvt_rpi_i32_f32" => {
                 let mut a = f(self, 0)?;
-                if name == "v_cvt_rpi_i32_f32" {
+                if name == "v_cvt_rpi_i32_f32" && isa_exact() {
+                    // floor(x) + 1 where x - floor(x) >= 0.5, else floor(x): the exact
+                    // floor(x + 0.5), without the f32 add's rounding.
+                    let down = self.unary(27, a);
+                    let frac = self.s.m.bin(c, Bin::Sub, a, down);
                     let h = self.s.m.f32(0.5f32.to_bits());
-                    a = self.s.m.bin(c, Bin::Add, a, h);
-                }
-                if name != "v_cvt_i32_f32" && name != "v_cvt_u32_f32" {
-                    a = self.unary(27, a);
+                    let up = self.s.m.cmp(c, pred::OGE, frac, h);
+                    let one = self.s.m.f32(1.0f32.to_bits());
+                    let next = self.s.m.bin(c, Bin::Add, down, one);
+                    a = self.s.m.select(c, up, next, down);
+                } else {
+                    if name == "v_cvt_rpi_i32_f32" {
+                        let h = self.s.m.f32(0.5f32.to_bits());
+                        a = self.s.m.bin(c, Bin::Add, a, h);
+                    }
+                    if name != "v_cvt_i32_f32" && name != "v_cvt_u32_f32" {
+                        a = self.unary(27, a);
+                    }
                 }
                 // D3D's conversions saturate and give 0 for NaN, as the
                 // hardware does (checked on the RX 6700 XT and WARP).
@@ -10870,6 +10930,12 @@ impl<'a> Lower<'a> {
                     }
                     None => return Err(UNTRACKED),
                 };
+                if (v.abs != 0 || v.neg != 0) && isa_exact() {
+                    // Sign-bit moves on the bits the select passes through.
+                    let (a, bb) = (self.src_bits(inst, 0)?, self.src_bits(inst, 1)?);
+                    let r = self.s.m.select(c, cond, bb, a);
+                    return int(self, r);
+                }
                 if v.abs != 0 || v.neg != 0 {
                     let (a, bb) = (f(self, 0)?, f(self, 1)?);
                     let r = self.s.m.select(c, cond, bb, a);
