@@ -798,6 +798,7 @@ fn sweep() {
         }
     }
     crate::shadow::let_go_idle();
+    crate::descriptor::keptsweep::sweep();
     let finished = finished();
     crate::shadow::trim_uploads(finished, now);
     crate::heapfeed::trim_uploads(finished, now);
