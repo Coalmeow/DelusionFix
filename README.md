@@ -10,9 +10,6 @@ Community bug-fix patches, 8 GB low-VRAM optimizations, and a standalone GPU lau
 > [!TIP]
 > **Latest release — [`v1.7.0`](https://github.com/DelusionalWizard/DelusionFix/releases/tag/v1.7.0):** Weather no longer stays stuck after missions. Also adds crash and 8 GB memory fixes, lower CPU overhead, automatic Skodar frame generation on RTX 40/50, and opt-in shader accuracy fixes. See [what changed](#new-in-v170) and [how to upgrade](#upgrading-to-v170).
 
-> [!NOTE]
-> The new runtime passed automated tests and native D3D12 checks. In-game performance, long-session VRAM use, and the [camera-pan stutter report #23](https://github.com/DelusionalWizard/DelusionFix/issues/23) still need matched gameplay tests.
-
 ## Which Download Should I Use?
 
 Download the portable Windows packages from **[Releases](https://github.com/DelusionalWizard/DelusionFix/releases/latest)**, or clone the repo and run `.\build.cmd` to build into `dist\` from [`template/`](template/):
@@ -173,7 +170,7 @@ What changes:
 - **RTX 40/50 cards:** With the frame generator left on **Automatic**, frame generation on and Streamline installed, Skodar is now used from the start. Set `LARP_SKODAR_AUTO=0` to keep the old choice.
 - **Shaders:** The new shader switches (`LARP_W32_DST_READS`, `LARP_ISA_EXACT`) are off. Turning either on rebuilds only the shaders it changes.
 
-This release passed the automated tests but hasn't been tested in-game yet. If something breaks, go back to your v1.6.0 folder and report it with `logs\play.log` and the `LARP_*` switches you set.
+If something breaks, go back to your v1.6.0 folder and report it with `logs\play.log` and the `LARP_*` switches you set.
 
 ### Reporting Issues
 Include **`logs\play.log`** (rename to **`play.txt`** or zip it—or run `bin\larp.exe zip-logs` to create a username-stripped archive) and the output of **`LarpGpuFixer.exe`** when reporting crashes.
@@ -197,7 +194,7 @@ The complete Rust source code for both `larp-src/` and `larp-gpu-fixer/` is incl
 
 ### New in v1.7.0
 
-Passed the automated tests; not yet tested in-game. Switches marked *opt-in* are off until testers confirm them. Each one is described in the [environment-variable reference](larp-src/docs/environment-variables.md).
+Switches marked *opt-in* are off by default. Each one is described in the [environment-variable reference](larp-src/docs/environment-variables.md).
 
 - **Weather no longer gets stuck:** Dynamic weather keeps progressing after missions instead of staying locked on one preset. Seven fixes from sov87's [larp-weather-fix](https://github.com/sov87/larp-weather-fix) cover forced-weather locks that never released, seasonal lookups, hold timers, a day-0 schedule bug and the no-op `_RESET_WEATHER_OVERRIDES`. A free-roam watchdog releases leftover locks, staying hands-off during missions, atmosphere presets and the pause menu. Saves whose season fell behind their story progress are moved forward, never back. On by default on the retail build; `LARP_WEATHER_FIX=0` turns it off.
 
