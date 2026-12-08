@@ -196,7 +196,7 @@ The complete Rust source code for both `larp-src/` and `larp-gpu-fixer/` is incl
 
 Switches marked *opt-in* are off by default. Each one is described in the [environment-variable reference](larp-src/docs/environment-variables.md).
 
-- **Weather no longer gets stuck:** Dynamic weather keeps progressing after missions instead of staying locked on one preset. Seven fixes from sov87's [larp-weather-fix](https://github.com/sov87/larp-weather-fix) cover forced-weather locks that never released, seasonal lookups, hold timers, a day-0 schedule bug and the no-op `_RESET_WEATHER_OVERRIDES`. A free-roam watchdog releases leftover locks, staying hands-off during missions, atmosphere presets and the pause menu. Saves whose season fell behind their story progress are moved forward, never back. On by default on the retail build; `LARP_WEATHER_FIX=0` turns it off. Brought to us by Des & Shy's research pack.
+- **Weather no longer gets stuck:** Dynamic weather keeps progressing after missions instead of staying locked on one preset. Seven fixes from sov87's [larp-weather-fix](https://github.com/sov87/larp-weather-fix) cover forced-weather locks that never released, seasonal lookups, hold timers, a day-0 schedule bug and the no-op `_RESET_WEATHER_OVERRIDES`. A free-roam watchdog releases leftover locks, staying hands-off during missions, atmosphere presets and the pause menu. Saves whose season fell behind their story progress are moved forward, never back. On by default on the retail build; `LARP_WEATHER_FIX=0` turns it off.
 
 **Crashes and stability**
 - **Readback race:** A GPU result written back to the game's memory could look CPU-written and be uploaded again over itself. Comparisons now run under a proper seqlock. From [larpcity/larp #1774](https://github.com/larpcity/larp/pull/1774) by AntoanBG3, as carried in larp-dilih 1.2.4.
@@ -339,7 +339,7 @@ cargo build --release
 
 ## Credits & License
 
-- **Des & Shy:** their larp engine research pack (December 7, 2026) brought the weather fix to us and is guiding the upcoming upload and CPU work.
+- **Des & Shy:** their larp engine research pack (December 7, 2026) is guiding the upcoming upload and CPU work.
 - **v1.7.0:** larp-dilih 1.2.3 and 1.2.4 (ParkerMcI, RicerBoy), Thanos-Larp 5.5.1, GIMZZY 4.0.4, [larp-weather-fix](https://github.com/sov87/larp-weather-fix) by sov87, and the larpcity/larp authors named above (AntoanBG3, egemego, amazedturnip, dot-mike, Lakanya, skid, Doffi4, scratchyone).
 - **CNF larp, larp-dilih, Skodar, and community contributors** — see the [v1.6.0 integration credits](larp-src/docs/cnf-integration.md#credits).
 - **[gamingwithhomie/larp](https://github.com/gamingwithhomie/larp)** Community Enhanced Fork (merged as the `v1.1.0` base, GPL-3.0-or-later)
