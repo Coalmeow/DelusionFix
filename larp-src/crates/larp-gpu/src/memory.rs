@@ -213,7 +213,10 @@ pub(crate) struct Ready {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DirectoryMode {
-    /// Map the directory in VRAM if possible, otherwise stage it there.
+    /// Map the directory in VRAM if possible, otherwise keep it in system
+    /// memory as upstream does. The staged table makes each directory upload
+    /// wait on the GPU for earlier readers, which costs queue overlap, so it
+    /// stays opt-in until measured.
     Auto,
     /// Use the standard mapped table, allowing a system-memory fallback.
     Legacy,
@@ -258,8 +261,11 @@ impl Memory {
             let gpu = unsafe { buffer.GetGPUVirtualAddress() };
             tracing::info!("DelusionUMFIX: CPU-mapped VRAM address table enabled");
             Some((buffer, data.cast::<u32>(), gpu))
-        } else if mode == DirectoryMode::Legacy {
-            tracing::info!("DelusionUMFIX: legacy system-memory address table enabled");
+        } else if mode != DirectoryMode::Staged {
+            tracing::info!(
+                "DelusionUMFIX: system-memory address table enabled (no CPU-mapped VRAM; \
+                 LARP_STAGED_MEMORY_DIRECTORY=1 uses the staged VRAM table)"
+            );
             Some(make(dwords, "directory")?)
         } else {
             // The descriptor heap supplies the staged directory on first use.
@@ -830,7 +836,7 @@ pub(crate) fn ready(
 #[cfg(test)]
 #[test]
 #[ignore = "requires native D3D12; exercise with and without LARP_CPU_VISIBLE_VRAM=0"]
-fn directory_auto_uses_mapped_vram_only_when_available() {
+fn directory_auto_never_stages() {
     use crate::hostmem::Pool;
 
     let host = host().expect("D3D12 device");
@@ -840,7 +846,7 @@ fn directory_auto_uses_mapped_vram_only_when_available() {
         assert!(!can_map);
     }
     let auto = Memory::with_mode(DirectoryMode::Auto).expect("automatic directory");
-    assert_eq!(auto.directory.is_some(), can_map);
+    assert!(auto.directory.is_some(), "automatic mode maps VRAM or falls back to system memory");
     drop(auto);
     let staged = Memory::with_mode(DirectoryMode::Staged).expect("forced staged directory");
     assert!(staged.directory.is_none());

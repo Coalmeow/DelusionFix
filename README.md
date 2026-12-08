@@ -107,7 +107,7 @@ warm = all             ; all (precompile at menu up front), used (fast first boo
 ```
 
 ### Optional Environment Variables (Advanced)
-- `LARP_STAGED_MEMORY_DIRECTORY` — `auto` (default) uses a CPU-mapped VRAM address table when available and otherwise stages it into device-local VRAM. `1` forces staged VRAM; `0` uses the previous path, which can fall back to system RAM.
+- `LARP_STAGED_MEMORY_DIRECTORY` — `auto` (default) uses a CPU-mapped VRAM address table when available and otherwise keeps it in system RAM. `1` forces the staged VRAM table (opt-in: its uploads wait on the GPU for earlier readers); `0` matches `auto`.
 - `LARP_EVEN_PACING=1` spaces out game frame starts after a late frame. `LARP_REFLEX_LIMIT=1` separately lets NVIDIA Reflex apply the active frame cap. Both are off by default; try one at a time.
 - `LARP_RECORD_SIDE=1` and `LARP_SEND_AS_PREPARED=1` are optional thread-placement and early-submission experiments. Early submission stays off when the staged address table is active.
 - `LARP_PIPELINE_WORKERS` *(or `LARP_PRELOAD_THREADS`)* — Set `1`–`32` (or `low` / `medium` / `high` / `max`) before launching to override shader/PSO compiler worker threads (defaults to capped `2`–`6` on AMD GPUs).
@@ -186,7 +186,7 @@ The complete Rust source code for both `larp-src/` and `larp-gpu-fixer/` is incl
 
 ### New in v1.6.0
 
-- **VRAM and streaming:** DelusionUMFIX puts the 16 MiB GPU address table in CPU-mapped or staged VRAM. The runtime also caps retained mip textures based on the GPU budget, releases spare texture heaps under pressure, and discards queued uploads for freed geometry. The NVIDIA driver shader-cache trim now also handles late mappings and system-RAM pressure.
+- **VRAM and streaming:** DelusionUMFIX puts the 16 MiB GPU address table in CPU-mapped VRAM where the PC supports it, with system RAM as the fallback and a staged VRAM table as an opt-in. The runtime also caps retained mip textures based on the GPU budget, releases spare texture heaps under pressure, and discards queued uploads for freed geometry. The NVIDIA driver shader-cache trim now also handles late mappings and system-RAM pressure.
 - **DLSS and presentation:** Added the restart-only Skodar Frame Generation option, fixed DLSS history reset after missed evaluations, and made Streamline recovery ignore deliberate background throttling. Even Frame Starts and the Reflex limiter are independent opt-ins.
 - **Texture and shader processing:** Added runtime-detected AVX2 BCPack decoding with a scalar fallback, offline pipeline warmup, and shader translation fixes for selected local-light passes. Corrected shallow-water clears, default soft shadows, and the broken zero-motion-blur path. The alternate tiled-shadow translation is opt-in.
 - **Audio, controls, and video:** Reassembles XMA audio frames split across input buffers, orders DSP work per stream, and adds gain and reverb controls. A held stick no longer repeatedly takes control from the keyboard, and skipping the intro no longer skips later movies.
