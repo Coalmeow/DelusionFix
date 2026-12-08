@@ -411,7 +411,7 @@ pub(crate) fn line(a: &crate::hostmem::Account, kept: u64) -> String {
     let heaps = crate::texheap::blocks().map_or(String::new(), |[blocks, pooled, all, spare]| {
         format!(
             "; the streamed textures' heaps: {blocks} of {} MB ({spare} empty), {} MB in heaps of one texture",
-            mb(crate::texheap::block_size()),
+            mb(crate::texheap::block_now()),
             mb(all.saturating_sub(pooled))
         )
     });
