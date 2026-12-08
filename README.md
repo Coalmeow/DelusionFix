@@ -11,6 +11,9 @@ Community bug-fix patches, 8 GB low-VRAM optimizations, and a standalone GPU lau
 > **Latest release — [`v1.6.0`](https://github.com/DelusionalWizard/DelusionFix/releases/tag/v1.6.0):** Includes the DelusionUMFIX VRAM address table, optional Skodar DLSS Frame Generation, and CNF fixes for texture streaming, rendering, audio, and input. See [what changed](#new-in-v160) and [how to upgrade](#upgrading-to-v160).
 
 > [!NOTE]
+> **Next release, in testing on `main`:** Weather no longer stays stuck after missions, crash and 8 GB memory fixes, lower CPU overhead, automatic Skodar frame generation on RTX 40/50, and opt-in shader accuracy fixes. These changes aren't packaged as a release yet: [build from source](#trying-the-next-release-before-its-packaged) to try them, and see [what changed](#next-release-in-testing).
+
+> [!NOTE]
 > The new runtime passed automated tests and native D3D12 checks. In-game performance, long-session VRAM use, and the [camera-pan stutter report #23](https://github.com/DelusionalWizard/DelusionFix/issues/23) still need matched gameplay tests.
 
 ## Which Download Should I Use?
@@ -164,6 +167,22 @@ Add `--used-only` to keep recorded compute pipelines and graphics pipelines prev
 
 For Skodar, use the Streamline 2.14.16 files from `configure.cmd` rather than copying an older Streamline folder. To keep the recorded catalog but rebuild its compiled cache, move `cache\shaders` and `cache\pipelines\blobs-*` aside while the game is closed. Keep `data\` and the rest of `cache\pipelines`.
 
+### Trying the next release before it's packaged
+
+The fixes under [Next release (in testing)](#next-release-in-testing) are on `main` but aren't in a release zip yet. To test them:
+
+1. Install the build tools listed under [Building from Source](#building-from-source).
+2. Clone or download this repository and run `.\build.cmd` from its folder. The build goes into `dist\`.
+3. Copy `data\`, `options.ini` and any custom controls or bindings from your current install into `dist\`. Keep your old install so you can compare or go back.
+4. Run `dist\configure.cmd` once, then launch with `dist\series-s.cmd` or `dist\series-x.cmd`.
+
+What changes when you upgrade:
+- **Weather:** The weather fix is on by default. Set `LARP_WEATHER_FIX=0` to turn it off.
+- **RTX 40/50 cards:** With the frame generator left on **Automatic**, frame generation on and Streamline installed, Skodar is now used from the start. Set `LARP_SKODAR_AUTO=0` to keep the old choice.
+- **Shaders:** Your shader cache stays valid. The new shader switches (`LARP_W32_DST_READS`, `LARP_ISA_EXACT`) are off. Turning either on rebuilds only the shaders it changes.
+
+When you report a result, include `logs\play.log` and list the `LARP_*` switches you set.
+
 ### Reporting Issues
 Include **`logs\play.log`** (rename to **`play.txt`** or zip it—or run `bin\larp.exe zip-logs` to create a username-stripped archive) and the output of **`LarpGpuFixer.exe`** when reporting crashes.
 For pacing reports, include the active frame-generation backend, multiplier, frame cap, and Series profile. Copy the log before restarting; each launch replaces it.
@@ -186,7 +205,38 @@ The complete Rust source code for both `larp-src/` and `larp-gpu-fixer/` is incl
 
 ### Next release (in testing)
 
+Built and passing the automated tests; in-game testing is under way. Switches marked *opt-in* are off until testers confirm them. Each one is described in the [environment-variable reference](larp-src/docs/environment-variables.md).
+
 - **Weather no longer gets stuck:** Dynamic weather keeps progressing after missions instead of staying locked on one preset. Seven fixes from sov87's [larp-weather-fix](https://github.com/sov87/larp-weather-fix) cover forced-weather locks that never released, seasonal lookups, hold timers, a day-0 schedule bug and the no-op `_RESET_WEATHER_OVERRIDES`. A free-roam watchdog releases leftover locks, staying hands-off during missions, atmosphere presets and the pause menu. Saves whose season fell behind their story progress are moved forward, never back. On by default on the retail build; `LARP_WEATHER_FIX=0` turns it off.
+
+**Crashes and stability**
+- **Readback race:** A GPU result written back to the game's memory could look CPU-written and be uploaded again over itself. Comparisons now run under a proper seqlock. From [larpcity/larp #1774](https://github.com/larpcity/larp/pull/1774) by AntoanBG3, as carried in larp-dilih 1.2.4.
+- **D3D12 guards:** Copies of a resource onto itself, empty depth clears and query resolves past the end of a heap are skipped instead of reaching the driver. After larpcity/larp #2010 by egemego, via larp-dilih 1.2.4 (ParkerMcI).
+- **Ray tracing (opt-in `LARP_RT_SANITIZE=1`):** Bounds checks before acceleration-structure builds. After larpcity/larp #2004 by egemego, via larp-dilih 1.2.4 (ParkerMcI).
+- **Shader and pipeline cache:** A stale `.tmp` file left by an earlier crash no longer blocks a cache write. After larpcity/larp #2161 by amazedturnip, via larp-dilih 1.2.4 (ParkerMcI).
+- **Agility SDK loading:** Checked arithmetic when mapping the SDK's sections. After larpcity/larp #2133 by amazedturnip, via larp-dilih 1.2.4 (ParkerMcI).
+- **Closing the game:** A close request from another program (for example `taskkill`) shuts the game down cleanly. After larpcity/larp #2035 by egemego, via larp-dilih 1.2.4 (ParkerMcI).
+- **Tint lookup (opt-in `LARP_TINT_FIX=1`):** Ends the instance-map lookup on a missing key. After larpcity/larp #553 by dot-mike, via larp-dilih 1.2.4 (ParkerMcI).
+- **Controller rumble:** Rumble stops when the game exits instead of being left running.
+
+**Memory and 8 GB cards**
+- **Memory watch:** Logs slow memory growth every 10 minutes, adds a summary to crash reports, trims caches near the VRAM budget and shows a notice if that isn't enough. On by default; `LARP_MEM_WATCH=0` turns it off. From larp-dilih 1.2.4.
+- **Residency priorities:** Render targets, depth and frame-generation buffers are kept in VRAM first, so the driver evicts cold textures before them. On by default; `LARP_RESIDENCY_PRIORITY=0` turns it off. From Thanos-Larp 5.5.1.
+- **Stale buffer slots (opt-in `LARP_KEPT_SWEEP=1`):** Releases VRAM held by view slots the game never rewrites, which otherwise grows over long sessions. From [larpcity/larp #905](https://github.com/larpcity/larp/pull/905) by Lakanya, as carried by TrinityForever15/larp-rdna2 and larp-dilih 1.2.4.
+- **8 GB switches (opt-in):** `LARP_STREAM_AUTO=1` sizes the stream budget from the card, `LARP_TEX_BLOCK_MB` sets the texture heap size, and `LARP_ALIAS_RESIDENCY=high` keeps the alias pool resident. After larpcity/larp #1122 by skid and #2136, #2073 and #1017 by Doffi4, via larp-dilih 1.2.4 (RicerBoy).
+- **Address table fallback:** PCs without CPU-mapped VRAM (no Resizable BAR, Windows 10 or Windows 11 23H2) now use the system-memory address table instead of the slower staged one.
+
+**CPU overhead**
+- **Lock-free memory checks:** Checks of the game's memory ranges on draws, copies and reads no longer take a lock in the common cases. After Thanos-Larp 5.5.1.
+- **Upload copies:** Touching upload copies are joined into one copy, and compaction now also runs on the unbatched upload path. Idea from GIMZZY 4.0.4.
+- **Release build:** Built with one code-generation unit per crate, as Thanos-Larp's release is, so the compiler optimizes each crate as a whole.
+
+**Picture quality and frame generation**
+- **Skodar on RTX 40/50:** Chosen automatically when the frame generator is left on Automatic ([#24](https://github.com/DelusionalWizard/DelusionFix/issues/24)). After larp-dilih 1.2.4.
+- **DLSS with Streamline:** DLSS super resolution loads again with `LARP_FG_BACKEND=streamline` instead of falling back to FSR ([#31](https://github.com/DelusionalWizard/DelusionFix/issues/31)).
+- **DLSS crop (opt-in `LARP_DLSS_CROP_PADDING=1`):** Keeps the DLSS input crop on whole pixels. After larpcity/larp #2111 by scratchyone, via larp-dilih 1.2.4. `LARP_DLSS_PRESET` is now documented.
+- **Shader accuracy (opt-in):** `LARP_W32_DST_READS=1` gives each lane its own result for accumulates on wave32 cards, after larpcity/larp #2096 by egemego. `LARP_ISA_EXACT=1` uses exact sign moves and rounding, after larpcity/larp #2095 by egemego. Both via larp-dilih 1.2.4 (ParkerMcI).
+- **HDR and larp-dilih 1.2.3:** HDR10 plane composition, Skodar camera and HUD-free inputs, XMA audio updates and DirectStorage scheduling fixes from larp-dilih 1.2.3.
 
 ### New in v1.6.0
 
@@ -300,6 +350,7 @@ cargo build --release
 
 ## Credits & License
 
+- **Next release:** larp-dilih 1.2.3 and 1.2.4 (ParkerMcI, RicerBoy), Thanos-Larp 5.5.1, GIMZZY 4.0.4, [larp-weather-fix](https://github.com/sov87/larp-weather-fix) by sov87, and the larpcity/larp authors named above (AntoanBG3, egemego, amazedturnip, dot-mike, Lakanya, skid, Doffi4, scratchyone).
 - **CNF larp, larp-dilih, Skodar, and community contributors** — see the [v1.6.0 integration credits](larp-src/docs/cnf-integration.md#credits).
 - **[gamingwithhomie/larp](https://github.com/gamingwithhomie/larp)** Community Enhanced Fork (merged as the `v1.1.0` base, GPL-3.0-or-later)
 - **[VIctory](https://github.com/Marvisak/VIctory)** by Marvisak and contributors (GPL-3.0-or-later)
