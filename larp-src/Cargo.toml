@@ -68,6 +68,9 @@ debug = "line-tables-only"
 # Across crates: every title call enters `larp-hle` and crosses into
 # `larp-gpu`, and without this nothing is inlined over that line.
 lto = "thin"
+# One unit per crate: the optimizer sees whole crates (as Thanos-Larp's
+# release does), at the cost of a slower release build.
+codegen-units = 1
 
 # The development build: release code generation plus the `diagnostics`
 # feature (`cargo build --profile diag -p larp --features diagnostics`),
