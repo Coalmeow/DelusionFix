@@ -308,6 +308,12 @@ pub(crate) fn select_skodar_at_start() -> bool {
     *SKODAR_AT_START.get_or_init(skodar_asked)
 }
 
+/// No generator was chosen ("Automatic"), and frames are to be generated:
+/// where [`crate::skodar::init`] may choose Skodar by itself.
+pub(crate) fn automatic_with_frames() -> bool {
+    ASKED_GENERATOR.load(Relaxed) == 0 && asked() > 0
+}
+
 /// Skodar is the generator asked for. Its selection is frozen when the
 /// host starts, when the other Streamline backend stays off.
 pub(crate) fn skodar_asked() -> bool {
