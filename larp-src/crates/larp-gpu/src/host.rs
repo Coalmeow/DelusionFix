@@ -317,15 +317,25 @@ fn compact_heap_copies<'a>(copies: &[CopyRef<'a>], heap_start: usize) -> Option<
     let chunks = heap_copies::plan(heap.len(), |i| (heap[i].at, heap[i].len))?;
     let mut compacted = Vec::with_capacity(other.len() + chunks.len());
     compacted.extend_from_slice(other);
-    compacted.extend(chunks.into_iter().map(|chunk| {
+    // The chunks come in destination order and never overlap. Two that
+    // touch in the card buffer and whose sources touch in the same upload
+    // buffer are one copy (as GIMZZY's LARP_FEED_MERGE joins them): the
+    // same bytes from the same places, in fewer CopyBufferRegion calls.
+    for chunk in chunks {
         let copy = heap[chunk.copy];
-        CopyRef {
-            at: copy.at + chunk.skip,
-            offset: copy.offset + chunk.skip,
-            len: chunk.len,
-            ..copy
+        let piece = CopyRef { at: copy.at + chunk.skip, offset: copy.offset + chunk.skip, len: chunk.len, ..copy };
+        if compacted.len() > other.len()
+            && let Some(last) = compacted.last_mut()
+            && last.at + last.len == piece.at
+            && last.from.as_raw() == piece.from.as_raw()
+            && last.offset + last.len == piece.offset
+            && last.class as usize == piece.class as usize
+        {
+            last.len += piece.len;
+            continue;
         }
-    }));
+        compacted.push(piece);
+    }
     Some(compacted)
 }
 

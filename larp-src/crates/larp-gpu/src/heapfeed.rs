@@ -1694,7 +1694,9 @@ pub(crate) fn take_for_send(number: u64) -> Option<(Vec<Queued>, ID3D12Resource)
 pub(crate) fn send(host: &crate::host::Host, number: u64) {
     let Some((queued, buffer)) = take_for_send(number) else { return };
     let copies: Vec<_> = queued.iter().map(|q| q.copy_to(&buffer)).collect();
-    host.copy_send_refs(number, &copies, copies.len());
+    // Every copy here is the fed heap's (`heap_start` 0), so
+    // `LARP_HEAP_COPY_COMPACT` applies on this path too.
+    host.copy_send_refs(number, &copies, 0);
     drop(copies);
     // A buffer of its own is kept until this submission has finished (its
     // queue ran behind the copy); an arena's piece by its arena.
