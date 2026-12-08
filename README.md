@@ -8,7 +8,7 @@ Community bug-fix patches, 8 GB low-VRAM optimizations, and a standalone GPU lau
 ---
 
 > [!TIP]
-> **Latest release — [`v1.7.0`](https://github.com/DelusionalWizard/DelusionFix/releases/tag/v1.7.0):** Weather no longer stays stuck after missions. Also adds crash and 8 GB memory fixes, lower CPU overhead, automatic Skodar frame generation on RTX 40/50, and opt-in shader accuracy fixes. See [what changed](#new-in-v170) and [how to upgrade](#upgrading-to-v170).
+> **Latest release — [`v1.7.1`](https://github.com/DelusionalWizard/DelusionFix/releases/tag/v1.7.1):** Hotfix for AMD cards whose game stopped responding right after the loading screen. Includes everything from v1.7.0: the weather fix, crash and 8 GB memory fixes, lower CPU overhead and automatic Skodar frame generation on RTX 40/50. See [what changed](#new-in-v171) and [how to upgrade](#upgrading-to-v171).
 
 ## Which Download Should I Use?
 
@@ -161,6 +161,10 @@ Add `--used-only` to keep recorded compute pipelines and graphics pipelines prev
 
 For Skodar, use the Streamline 2.14.16 files from `configure.cmd` rather than copying an older Streamline folder. To keep the recorded catalog but rebuild its compiled cache, move `cache\shaders` and `cache\pipelines\blobs-*` aside while the game is closed. Keep `data\` and the rest of `cache\pipelines`.
 
+### Upgrading to v1.7.1
+
+Extract `v1.7.1` into a new folder and copy `data\`, `options.ini` and any custom controls or bindings into it, as for v1.7.0. This hotfix changes the shader translator, so every shader rebuilds once on the first run: expect a longer first load. You can leave the old `cache\shaders` behind.
+
 ### Upgrading to v1.7.0
 
 Extract `v1.7.0` into a new folder so you can go back to your old install. Copy `data\`, `options.ini` and any custom controls or bindings into it, then run `configure.cmd` once. Copying your shader cache over is fine; expect some shaders to rebuild on the first run.
@@ -191,6 +195,10 @@ The complete Rust source code for both `larp-src/` and `larp-gpu-fixer/` is incl
 ---
 
 ## Summary of Fixes Included
+
+### New in v1.7.1
+
+- **AMD crash after the loading screen:** On AMD cards a game compute shader (`CS_TransposeVecMatMulAlignedOperation`) failed to translate: it adds 16-bit values across a wave where not every lane runs. Its work was dropped, and the card could stop responding (`0x887A0006`) right after the world loaded. The translator now adds the lanes that run on a 64-lane host wave, the way the console does. From Bad3r/larp (after larp-linux 58d61c9 by Spel0), via larp-dilih 1.2.4.
 
 ### New in v1.7.0
 
@@ -340,6 +348,7 @@ cargo build --release
 ## Credits & License
 
 - **Des & Shy:** their larp engine research pack (December 7, 2026) is guiding the upcoming upload and CPU work.
+- **v1.7.1:** Bad3r (Bad3r/larp) and Spel0 (larp-linux) for the 16-bit wave sum fix, via larp-dilih 1.2.4.
 - **v1.7.0:** larp-dilih 1.2.3 and 1.2.4 (ParkerMcI, RicerBoy), Thanos-Larp 5.5.1, GIMZZY 4.0.4, [larp-weather-fix](https://github.com/sov87/larp-weather-fix) by sov87, and the larpcity/larp authors named above (AntoanBG3, egemego, amazedturnip, dot-mike, Lakanya, skid, Doffi4, scratchyone).
 - **CNF larp, larp-dilih, Skodar, and community contributors** — see the [v1.6.0 integration credits](larp-src/docs/cnf-integration.md#credits).
 - **[gamingwithhomie/larp](https://github.com/gamingwithhomie/larp)** Community Enhanced Fork (merged as the `v1.1.0` base, GPL-3.0-or-later)
