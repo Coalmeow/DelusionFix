@@ -380,6 +380,92 @@ fn meeting(map: &BTreeMap<usize, (usize, Owner)>, at: usize, end: usize) -> impl
     map.range(..end).rev().take_while(move |(_, v)| v.0 > at).map(|(&s, &(e, o))| (s, e, o))
 }
 
+/// An append-only set of `[base, end)` ranges, asked without a lock
+/// (after Thanos-Larp's regions.rs). The title reserves only a few such
+/// heaps and keeps them for the run. Up to `INLINE` ranges sit in atomic
+/// slots, each published by a `Release` store of the count, so the hot
+/// checks take no lock and no atomic read-modify-write. Any further ranges
+/// go to `overflow`, behind a lock.
+struct RangeSet<const INLINE: usize> {
+    count: AtomicUsize,
+    slots: [(AtomicUsize, AtomicUsize); INLINE],
+    overflow: RwLock<Vec<(usize, usize)>>,
+}
+
+impl<const INLINE: usize> RangeSet<INLINE> {
+    const fn new() -> Self {
+        Self {
+            count: AtomicUsize::new(0),
+            slots: [const { (AtomicUsize::new(0), AtomicUsize::new(0)) }; INLINE],
+            overflow: RwLock::new(Vec::new()),
+        }
+    }
+
+    /// Every range, in the order added.
+    fn ranges(&self) -> Vec<(usize, usize)> {
+        let count = self.count.load(Acquire);
+        let mut all: Vec<(usize, usize)> =
+            self.slots[..count.min(INLINE)].iter().map(|(b, e)| (b.load(Relaxed), e.load(Relaxed))).collect();
+        if count > INLINE {
+            all.extend(self.overflow.read().unwrap_or_else(|e| e.into_inner()).iter().copied());
+        }
+        all
+    }
+
+    /// Adds `[base, base + len)` unless one range holds it already; true if added.
+    fn add(&self, base: usize, len: usize) -> bool {
+        let end = base.saturating_add(len);
+        // The lock serializes writers; readers never take it for the inline slots.
+        let mut overflow = self.overflow.write().unwrap_or_else(|e| e.into_inner());
+        let count = self.count.load(Relaxed);
+        let held = self.slots[..count.min(INLINE)]
+            .iter()
+            .any(|(b, e)| b.load(Relaxed) <= base && end <= e.load(Relaxed))
+            || overflow.iter().any(|&(b, e)| b <= base && end <= e);
+        if held {
+            return false;
+        }
+        if count < INLINE {
+            self.slots[count].0.store(base, Relaxed);
+            self.slots[count].1.store(end, Relaxed);
+        } else {
+            overflow.push((base, end));
+        }
+        self.count.store(count + 1, Release);
+        true
+    }
+
+    /// Whether one range holds a byte of `[at, end)` (`any`) or all of it.
+    #[inline]
+    fn find(&self, at: usize, end: usize, any: bool) -> bool {
+        let count = self.count.load(Acquire);
+        if count == 0 {
+            return false;
+        }
+        let hit = |b: usize, e: usize| if any { b < end && at < e } else { b <= at && end <= e };
+        if self.slots[..count.min(INLINE)].iter().any(|(b, e)| hit(b.load(Relaxed), e.load(Relaxed))) {
+            return true;
+        }
+        count > INLINE && self.overflow.read().unwrap_or_else(|e| e.into_inner()).iter().any(|&(b, e)| hit(b, e))
+    }
+
+    /// Whether all of `[at, at + len)` lies in one range; a `len` of 0 asks
+    /// about the byte at `at`.
+    #[inline]
+    fn contains(&self, at: usize, len: usize) -> bool {
+        self.find(at, at.saturating_add(len.max(1)), false)
+    }
+
+    /// Whether any of `[at, at + len)` lies in a range.
+    #[inline]
+    fn meets(&self, at: usize, len: usize) -> bool {
+        self.find(at, at.saturating_add(len.max(1)), true)
+    }
+}
+
+/// The inline slots of [`WC_HEAPS`], [`COHERENT`] and [`COMMITTED`].
+const HEAP_INLINE: usize = 8;
+
 /// How the title reserves its write-combined heap: `XMemVirtualAlloc(0,
 /// size, MEM_COMMIT | MEM_RESERVE | 2 MiB pages, 0x283, 0x2404)` (memtype
 /// 2, 0x141E1D4D6, its only call; `xmem_alloc_from_wc_heap` allocates from
@@ -392,49 +478,32 @@ fn meeting(map: &BTreeMap<usize, (usize, Owner)>, at: usize, end: usize) -> impl
 const WC_HEAP: (u32, u64, u32) = (0x2000_3000, 0x283, 0x2404);
 
 /// The write-combined heap's reservations.
-static WC_HEAPS: RwLock<Vec<(usize, usize)>> = RwLock::new(Vec::new());
-/// Whether [`WC_HEAPS`] holds any range.
-static ANY_WC_HEAP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static WC_HEAPS: RangeSet<HEAP_INLINE> = RangeSet::new();
 
 /// Whether all of `[at, at + len)` lies in the write-combined heap's
 /// reservation; a `len` of 0 asks about the byte at `at`.
+#[inline]
 pub(crate) fn in_wc_heap(at: usize, len: usize) -> bool {
-    if !ANY_WC_HEAP.load(Relaxed) {
-        return false;
-    }
-    let end = at.saturating_add(len.max(1));
-    WC_HEAPS
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .iter()
-        .any(|&(base, n)| base <= at && end <= base + n)
+    WC_HEAPS.contains(at, len)
 }
 
 /// Whether any of `[at, at + len)` lies in the write-combined heap.
+#[inline]
 pub(crate) fn meets_wc_heap(at: usize, len: usize) -> bool {
-    if !ANY_WC_HEAP.load(Relaxed) {
-        return false;
-    }
-    let end = at.saturating_add(len.max(1));
-    WC_HEAPS
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .iter()
-        .any(|&(base, n)| base < end && at < base + n)
+    WC_HEAPS.meets(at, len)
 }
 
 /// The parts of `[from, to)` in the write-combined heap, in order.
 #[cfg(feature = "diagnostics")]
 pub(crate) fn wc_heap_parts(from: usize, to: usize) -> Vec<(usize, usize)> {
-    if !ANY_WC_HEAP.load(Relaxed) || from >= to {
+    if from >= to {
         return Vec::new();
     }
     let mut parts: Vec<(usize, usize)> = WC_HEAPS
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .iter()
-        .filter(|&&(base, n)| base < to && from < base + n)
-        .map(|&(base, n)| (from.max(base), to.min(base + n)))
+        .ranges()
+        .into_iter()
+        .filter(|&(base, end)| base < to && from < end)
+        .map(|(base, end)| (from.max(base), to.min(end)))
         .collect();
     parts.sort_unstable();
     parts
@@ -452,12 +521,9 @@ fn wc_heap(base: usize, len: usize, kind: u32, flags: u64, protect: u32) {
     if (kind, flags, protect) != WC_HEAP {
         return;
     }
-    let mut heaps = WC_HEAPS.write().unwrap_or_else(|e| e.into_inner());
-    if heaps.iter().any(|&(b, n)| b <= base && base + len <= b + n) {
+    if !WC_HEAPS.add(base, len) {
         return;
     }
-    heaps.push((base, len));
-    ANY_WC_HEAP.store(true, Relaxed);
     tracing::debug!(
         base = format_args!("{base:#x}"),
         len = format_args!("{len:#x}"),
@@ -472,22 +538,13 @@ fn wc_heap(base: usize, len: usize, kind: u32, flags: u64, protect: u32) {
 const GPU_COHERENT: u32 = 0x2_0000;
 
 /// The reservations whose protection carries [`GPU_COHERENT`].
-static COHERENT: RwLock<Vec<(usize, usize)>> = RwLock::new(Vec::new());
-/// Whether [`COHERENT`] holds any range.
-static ANY_COHERENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static COHERENT: RangeSet<HEAP_INLINE> = RangeSet::new();
 
 /// Whether all of `[at, at + len)` lies in one reservation labelled GPU
 /// coherent; a `len` of 0 asks about the byte at `at`.
+#[inline]
 pub(crate) fn in_coherent(at: usize, len: usize) -> bool {
-    if !ANY_COHERENT.load(Relaxed) {
-        return false;
-    }
-    let end = at.saturating_add(len.max(1));
-    COHERENT
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .iter()
-        .any(|&(base, n)| base <= at && end <= base + n)
+    COHERENT.contains(at, len)
 }
 
 /// A reservation of `[base, base + len)` with protection `protect`: noted
@@ -496,12 +553,7 @@ fn coherent(base: usize, len: usize, protect: u32) {
     if protect & GPU_COHERENT == 0 {
         return;
     }
-    let mut all = COHERENT.write().unwrap_or_else(|e| e.into_inner());
-    if all.iter().any(|&(b, n)| b <= base && base + len <= b + n) {
-        return;
-    }
-    all.push((base, len));
-    ANY_COHERENT.store(true, Relaxed);
+    COHERENT.add(base, len);
 }
 
 /// The title's heaps committed at their reservation: the write-combined
@@ -513,23 +565,14 @@ fn coherent(base: usize, len: usize, protect: u32) {
 /// bytes are readable for the run (`crate::safecopy::read`). The
 /// write-combined heap committed as it is used (`crate::wcdemand`) stays
 /// one of them: a read outside a live allocation commits its page.
-static COMMITTED: RwLock<Vec<(usize, usize)>> = RwLock::new(Vec::new());
-/// Whether [`COMMITTED`] holds any range.
-static ANY_COMMITTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static COMMITTED: RangeSet<HEAP_INLINE> = RangeSet::new();
 
 /// Whether all of `[at, at + len)` lies in one of the title's heaps
 /// committed at their reservation; a `len` of 0 asks about the byte at
 /// `at`.
+#[inline]
 pub(crate) fn in_committed_heap(at: usize, len: usize) -> bool {
-    if !ANY_COMMITTED.load(Relaxed) {
-        return false;
-    }
-    let end = at.saturating_add(len.max(1));
-    COMMITTED
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .iter()
-        .any(|&(base, n)| base <= at && end <= base + n)
+    COMMITTED.contains(at, len)
 }
 
 /// A reservation of `[base, base + len)` with these arguments: noted if it
@@ -542,12 +585,7 @@ fn committed_heap(base: usize, len: usize, kind: u32, flags: u64, protect: u32) 
     if !heap || kind & MEM_COMMIT == 0 || protect & 0xff != PAGE_READWRITE {
         return;
     }
-    let mut all = COMMITTED.write().unwrap_or_else(|e| e.into_inner());
-    if all.iter().any(|&(b, n)| b <= base && base + len <= b + n) {
-        return;
-    }
-    all.push((base, len));
-    ANY_COMMITTED.store(true, Relaxed);
+    COMMITTED.add(base, len);
 }
 
 /// Whether all of `[at, at + len)` is memory the GPU owns;
@@ -1591,5 +1629,34 @@ mod owned_fast_tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod range_set_tests {
+    use super::RangeSet;
+
+    #[test]
+    fn contains_and_meets_past_the_inline_slots() {
+        let set: RangeSet<2> = RangeSet::new();
+        assert!(!set.contains(0x1000, 0) && !set.meets(0x1000, 0x10));
+        assert!(set.add(0x1000, 0x1000));
+        assert!(!set.add(0x1800, 0x100), "held by the first");
+        assert!(set.add(0x4000, 0x1000));
+        assert!(set.add(0x8000, 0x1000), "to the overflow");
+        for (at, len, contains, meets) in [
+            (0x1000, 0, true, true),
+            (0x1F00, 0x100, true, true),
+            (0x1F00, 0x200, false, true),
+            (0x3000, 0x1000, false, false),
+            (0x3F00, 0x200, false, true),
+            (0x8800, 0x10, true, true),
+            (0x8800, 0x1000, false, true),
+            (0x9000, 0x10, false, false),
+        ] {
+            assert_eq!(set.contains(at, len), contains, "contains {at:#x}+{len:#x}");
+            assert_eq!(set.meets(at, len), meets, "meets {at:#x}+{len:#x}");
+        }
+        assert_eq!(set.ranges(), [(0x1000, 0x2000), (0x4000, 0x5000), (0x8000, 0x9000)]);
     }
 }
