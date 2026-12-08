@@ -90,9 +90,23 @@ Install-Libraries $bin (Get-LibrarySets)
 #    again as one, after a yes, with Windows' own prompt. Reading needs no rights: the first run
 #    says whether it is set.
 Write-Host ''
-$nvStatus = (& $larp nv-profile 2>&1) | Out-String
-Write-Host $nvStatus.Trim()
-if ($LASTEXITCODE -eq 2 -or $nvStatus -match 'not set|512 MiB') {
+$nvProfile = & {
+    # In Windows PowerShell, redirected native stderr can terminate the
+    # pipeline under Stop before we can inspect the optional probe's result.
+    $ErrorActionPreference = 'Continue'
+    $PSNativeCommandUseErrorActionPreference = $false
+    $text = (& $larp nv-profile 2>&1 | ForEach-Object { $_.ToString() }) -join [Environment]::NewLine
+    @{ ExitCode = $LASTEXITCODE; Text = $text.Trim() }
+}
+$nvStatus = $nvProfile.Text
+if ($nvProfile.ExitCode -eq 3 -or $nvStatus -match 'nvapi64\.dll is not on this PC: no NVIDIA driver') {
+    Write-Host 'NVIDIA shader heap check skipped: no NVIDIA driver found.'
+} elseif ($nvProfile.ExitCode -notin 0, 2) {
+    Write-Warning "NVIDIA shader heap check skipped (exit $($nvProfile.ExitCode)): $nvStatus"
+} else {
+    Write-Host $nvStatus
+}
+if ($nvProfile.ExitCode -eq 2 -or ($nvProfile.ExitCode -eq 0 -and $nvStatus -match 'not set|512 MiB')) {
     $answer = Read-Host 'Write 2048 MiB shader heap now? Windows asks for administrator rights for this one step [Y/n]'
     if ($answer -match '^\s*n') {
         Write-Host 'not written; configure.cmd asks again'
