@@ -63,14 +63,26 @@ const SETTLE: u64 = 600;
 // 75% of the commit limit in use. Warn at 20 MB/min (3x the average) or one
 // category +1 GB in 30 minutes; trim at 90%; notice at 95% after a trim or the
 // commit over 92%. To be checked again on an 8 GB card.
+//
+// Checked (v1.7.2): an 8 GB card sits at 90-98% of its budget by design, as
+// streaming fills it, so a trim at 90% held the budget for good (the use never
+// fell the 5 points under it that let go): kept mip textures were dropped and
+// no texture heap was made, lower frame rates and a notice every 10 minutes
+// on a card that was fine. The trim now waits for the use to pass the budget
+// itself (`LARP_MEM_TRIM_PCT=90` for the old point), and the notice needs the
+// use over the budget, or the commit over its point, at
+// [`NOTICE_LOOKS`] looks in a row.
 const WARN_MB_MIN: f64 = 20.0;
 const WARN_CATEGORY: u64 = 1 << 30;
-const TRIM_PCT: u64 = 90;
+const TRIM_PCT: u64 = 100;
 const TRIM_EVERY: u64 = 30;
 /// Points under the trim limit at which the held budget is let go.
 const RELEASE_BELOW: u64 = 5;
-const NOTICE_PCT: u64 = 95;
+const NOTICE_PCT: u64 = 100;
 const NOTICE_COMMIT_PCT: u64 = 92;
+/// Looks in a row (a minute apart) the use or the commit must stay over its
+/// point before the notice shows.
+const NOTICE_LOOKS: u32 = 3;
 const NOTICE_FOR: u64 = 15;
 const NOTICE_EVERY: u64 = 600;
 const NOTICE: &str = "Memory running low - save and restart soon";
@@ -182,6 +194,9 @@ struct Watch {
     trim_pct: u64,
     trims: Every,
     notices: Every,
+    /// Looks in a row with the card's use, and the commit, over the notice's
+    /// points.
+    high: [u32; 2],
     held: bool,
     /// When the budget was last held.
     trimmed_at: Option<u64>,
@@ -199,6 +214,7 @@ impl Watch {
             trim_pct,
             trims: Every::default(),
             notices: Every::default(),
+            high: [0; 2],
             held: false,
             trimmed_at: None,
             next_line: LINE_EVERY,
@@ -290,13 +306,17 @@ impl Watch {
         said
     }
 
-    /// Whether to show the notice: the use still over [`NOTICE_PCT`] at a look
-    /// after a trim (the budget still held), or the commit near its limit.
+    /// Whether to show the notice: the use still over [`NOTICE_PCT`] after a
+    /// trim (the budget still held), or the commit near its limit, at
+    /// [`NOTICE_LOOKS`] looks in a row.
     fn notice(&mut self, s: &Sample) -> bool {
         let after_trim = self.held && self.trimmed_at.is_some_and(|t| t < s.at);
         let card = after_trim && pct(s.card[1], s.card[0]) > NOTICE_PCT;
         let commit = pct(s.commit[0], s.commit[1]) > NOTICE_COMMIT_PCT;
-        (card || commit) && self.notices.allows(s.at, NOTICE_EVERY)
+        for (high, over) in self.high.iter_mut().zip([card, commit]) {
+            *high = if over { high.saturating_add(1) } else { 0 };
+        }
+        self.high.iter().any(|&n| n >= NOTICE_LOOKS) && self.notices.allows(s.at, NOTICE_EVERY)
     }
 
     /// What this look asks of the card's budget.
@@ -640,34 +660,61 @@ mod tests {
     }
 
     #[test]
-    fn notice_after_a_trim_at_most_every_ten_minutes() {
-        let mut w = Watch::new(WARN_MB_MIN, 90);
-        // Over 95% with no trim before: no notice yet.
-        let s = sample(60, 9700, 10000);
+    fn notice_after_a_trim_held_three_looks_at_most_every_ten_minutes() {
+        let mut w = Watch::new(WARN_MB_MIN, TRIM_PCT);
+        // Over the budget with no trim before: no notice yet.
+        let s = sample(60, 10200, 10000);
         assert!(!w.notice(&s));
-        assert_eq!(w.press(&s), Press::Hold(9700 * MB));
-        // The next look, still over 95%: shown.
-        assert!(w.notice(&sample(120, 9700, 10000)));
+        assert_eq!(w.press(&s), Press::Hold(10200 * MB));
+        // Still over after the trim: shown at the third look in a row.
+        assert!(!w.notice(&sample(120, 10200, 10000)));
+        assert!(!w.notice(&sample(180, 10200, 10000)));
+        assert!(w.notice(&sample(240, 10200, 10000)));
         // Not again within ten minutes.
-        assert!(!w.notice(&sample(180, 9800, 10000)));
-        assert!(!w.notice(&sample(659, 9800, 10000)));
-        assert!(w.notice(&sample(720, 9800, 10000)));
-        // After the release, 95% alone shows nothing.
-        let mut r = Watch::new(WARN_MB_MIN, 90);
-        r.press(&sample(60, 9700, 10000));
-        assert_eq!(r.press(&sample(120, 8000, 10000)), Press::Release);
-        assert!(!r.notice(&sample(180, 9600, 10000)));
+        assert!(!w.notice(&sample(300, 10300, 10000)));
+        assert!(!w.notice(&sample(839, 10300, 10000)));
+        assert!(w.notice(&sample(840, 10300, 10000)));
+        // A look under the budget starts the count again.
+        let mut r = Watch::new(WARN_MB_MIN, TRIM_PCT);
+        r.press(&sample(60, 10200, 10000));
+        assert!(!r.notice(&sample(120, 10200, 10000)));
+        assert!(!r.notice(&sample(180, 10200, 10000)));
+        assert!(!r.notice(&sample(240, 9900, 10000)));
+        assert!(!r.notice(&sample(300, 10200, 10000)));
+        // After the release, the use near the budget alone shows nothing.
+        let mut q = Watch::new(WARN_MB_MIN, TRIM_PCT);
+        q.press(&sample(60, 10200, 10000));
+        assert_eq!(q.press(&sample(120, 9400, 10000)), Press::Release);
+        for m in 3..8 {
+            assert!(!q.notice(&sample(m * 60, 9900, 10000)));
+        }
     }
 
     #[test]
-    fn notice_when_the_commit_nears_its_limit() {
-        let mut w = Watch::new(WARN_MB_MIN, 90);
+    fn an_8gb_card_full_by_design_is_left_alone() {
+        // 7.2-7.8 GB of a 7.9 GB budget for an hour: no trim, no notice.
+        let mut w = Watch::new(WARN_MB_MIN, TRIM_PCT);
+        for m in 1..=60 {
+            let s = sample(m * 60, 7200 + (m * 37) % 600, 7900);
+            assert_eq!(w.press(&s), Press::Keep, "minute {m}");
+            assert!(!w.notice(&s), "minute {m}");
+        }
+    }
+
+    #[test]
+    fn notice_when_the_commit_stays_near_its_limit() {
+        let mut w = Watch::new(WARN_MB_MIN, TRIM_PCT);
         let mut s = sample(60, 1000, 10000);
         s.commit = [92 * MB, 100 * MB];
         assert!(!w.notice(&s));
         s.commit = [93 * MB, 100 * MB];
+        for at in [120, 180] {
+            s.at = at;
+            assert!(!w.notice(&s));
+        }
+        s.at = 240;
         assert!(w.notice(&s));
-        s.at = 120;
+        s.at = 300;
         assert!(!w.notice(&s));
     }
 
