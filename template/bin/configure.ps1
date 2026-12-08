@@ -85,7 +85,7 @@ Install-Libraries $bin (Get-RuntimeLibrarySets)
 Install-Libraries $bin (Get-LibrarySets)
 
 # 4. NVIDIA's shader heap setting in the driver's profile for bin\larp.exe (`larp nvprofile`: exit
-#    code 0 set, 1 failed, 2 needs administrator rights, 3 not an NVIDIA driver). The driver's
+#    code 0 read, 1 failed; what it found is in its text, matched below). The driver's
 #    settings are written only by an administrator, so where the setting is not there yet it runs
 #    again as one, after a yes, with Windows' own prompt. Reading needs no rights: the first run
 #    says whether it is set.
@@ -99,14 +99,14 @@ $nvProfile = & {
     @{ ExitCode = $LASTEXITCODE; Text = $text.Trim() }
 }
 $nvStatus = $nvProfile.Text
-if ($nvProfile.ExitCode -eq 3 -or $nvStatus -match 'nvapi64\.dll is not on this PC: no NVIDIA driver') {
+if ($nvStatus -match 'nvapi64\.dll is not on this PC: no NVIDIA driver') {
     Write-Host 'NVIDIA shader heap check skipped: no NVIDIA driver found.'
-} elseif ($nvProfile.ExitCode -notin 0, 2) {
+} elseif ($nvProfile.ExitCode -ne 0) {
     Write-Warning "NVIDIA shader heap check skipped (exit $($nvProfile.ExitCode)): $nvStatus"
 } else {
     Write-Host $nvStatus
 }
-if ($nvProfile.ExitCode -eq 2 -or ($nvProfile.ExitCode -eq 0 -and $nvStatus -match 'not set|512 MiB')) {
+if ($nvProfile.ExitCode -eq 0 -and $nvStatus -match 'not set|512 MiB') {
     $answer = Read-Host 'Write 2048 MiB shader heap now? Windows asks for administrator rights for this one step [Y/n]'
     if ($answer -match '^\s*n') {
         Write-Host 'not written; configure.cmd asks again'
